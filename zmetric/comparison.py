@@ -180,8 +180,10 @@ def evaluate(name, S, nodes, gt, thresholds, node_tol):
 # ----------------------------------------------------------------------------
 GT_PATH = "/home/faza/topoMapWs/zmetric/gt_winding.npz"
 RUNS = [
-    "/home/faza/topoMapWs/zmapping_out/atc_1000_20261119_051157",
-    "/home/faza/topoMapWs/zmapping_out/mlatc_1000_20261119_051102",
+    "/home/faza/topoMapWs/zused/win_ideal_many_atc_nofree_20261129_033038",
+    "/home/faza/topoMapWs/zused/win_ideal_many_mlatc_nofree_20261129_033347",
+    "/home/faza/topoMapWs/zused/win_ideal_many_atc_free_20261129_032248",
+    "/home/faza/topoMapWs/zused/win_ideal_many_mlatc_free_20261129_031954",
 ]
 LAYER = 0                       # map_layer0_*.csv = leaf layer ("layer 1" = metrics column layer1_nodes)
 NODES_COL = "layer1_nodes"      # x axis of the time plot

@@ -78,8 +78,12 @@ private:
   float min_range_{0.3f};
   float max_range_{20.0f};
   double range_noise_std_{0.0};
-  std::string remove_box_;                  // box name to drop after remove_after_s_ (sim time)
-  double remove_after_s_{30.0};
+  std::string remove_box_;
+  double trigger_x_{0.0};
+  double trigger_y_{0.0};
+  double trigger_radius_{0.3};
+  bool trigger_armed_{false};
+  bool wall_removed_{false};                 // process timer thread only
   std::mt19937 rng_;
 
   // Scan scheduling (guarded by mutex_)
@@ -90,6 +94,9 @@ private:
   std::mutex mutex_;
   std::deque<PoseSample> pose_buf_;
   std::deque<PendingScan> pending_;
+  // Origin used to compare startup-local mission waypoints against world poses.
+  double origin_x_{0.0};
+  double origin_y_{0.0};
 
   // Stats and ids (timer thread only, except n_dropped_ under mutex_)
   uint64_t source_frame_id_{0};

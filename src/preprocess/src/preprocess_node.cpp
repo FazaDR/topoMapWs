@@ -53,11 +53,30 @@ PreprocessNode::PreprocessNode()
   max_range_ = static_cast<float>(declare_parameter<double>("max_range", 20.0));
   range_noise_std_ = declare_parameter<double>("range_noise_std", 0.0);
   remove_box_ = declare_parameter<std::string>("remove_box", "");
-  remove_after_s_ = declare_parameter<double>("remove_after_sec", 30.0);
+  const auto waypoints =
+    declare_parameter<std::vector<double>>("waypoints", std::vector<double>{});
+  const int remove_after_waypoint = declare_parameter<int>("remove_after_waypoint", -1);
+  trigger_radius_ = declare_parameter<double>("trigger_radius", 0.3);
   rng_.seed(static_cast<uint32_t>(declare_parameter<int>("seed", 1)));
 
   if (rate_hz <= 0.0 || h_samples < 1 || v_samples < 1) {
     throw std::invalid_argument("scan_rate_hz, h_samples, v_samples must be positive");
+  }
+  if (trigger_radius_ < 0.0) {
+    throw std::invalid_argument("trigger_radius must be non-negative");
+  }
+  if (remove_after_waypoint >= 0) {
+    const size_t waypoint_index = static_cast<size_t>(remove_after_waypoint);
+    if (waypoints.size() % 2 != 0 || waypoint_index >= waypoints.size() / 2) {
+      throw std::invalid_argument(
+              "remove_after_waypoint must index a waypoint in the flat waypoints array");
+    }
+    if (remove_box_.empty()) {
+      throw std::invalid_argument("remove_box is required when remove_after_waypoint is set");
+    }
+    trigger_x_ = waypoints[2 * waypoint_index];
+    trigger_y_ = waypoints[2 * waypoint_index + 1];
+    trigger_armed_ = true;
   }
   scan_period_s_ = 1.0 / rate_hz;
 
@@ -168,6 +187,10 @@ void PreprocessNode::poseCallback(const gz::msgs::Pose_V &msg)
       if (!pose_buf_.empty() && s.t < pose_buf_.back().t - 1.0) {
         pose_buf_.clear();        // simulation restarted
       }
+      if (pose_buf_.empty()) {
+        origin_x_ = s.p.x();
+        origin_y_ = s.p.y();
+      }
       if (pose_buf_.empty() || s.t > pose_buf_.back().t) {
         pose_buf_.push_back(s);
       }
@@ -277,6 +300,8 @@ void PreprocessNode::processPending()
   {
     double stamp;
     PoseSample pose;
+    double origin_x;
+    double origin_y;
   };
   std::vector<Ready> ready;
 
@@ -298,7 +323,7 @@ void PreprocessNode::processPending()
         if (held) {
           ++n_held_;
         }
-        ready.push_back({stamp, ps});
+        ready.push_back({stamp, ps, origin_x_, origin_y_});
       } else {
         ++n_dropped_;
       }
@@ -307,6 +332,17 @@ void PreprocessNode::processPending()
   }
 
   for (auto & r : ready) {
+    // Mission waypoints are local to the robot's initial world position.
+    const double local_x = r.pose.p.x() - r.origin_x;
+    const double local_y = r.pose.p.y() - r.origin_y;
+    if (trigger_armed_ && !wall_removed_ &&
+      std::hypot(local_x - trigger_x_, local_y - trigger_y_) <= trigger_radius_)
+    {
+      wall_removed_ = true;
+      RCLCPP_INFO(
+        get_logger(), "Wall '%s' removed at t=%.3f", remove_box_.c_str(), r.stamp);
+    }
+
     const Eigen::Vector3f & pos = r.pose.p;
     const Eigen::Quaternionf & q = r.pose.q;
 
@@ -360,7 +396,7 @@ sensor_msgs::msg::PointCloud2 PreprocessNode::castScan(
   std::vector<Active> active;
   active.reserve(boxes_.size());
   for (const auto & b : boxes_) {
-    if (!remove_box_.empty() && b.name == remove_box_ && stamp >= remove_after_s_) {
+    if (wall_removed_ && !remove_box_.empty() && b.name == remove_box_) {
       continue;
     }
     active.push_back({&b, b.Rt * (origin - b.c)});

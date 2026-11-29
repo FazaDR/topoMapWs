@@ -115,28 +115,30 @@ def generate_launch_description():
     preprocess = Node(
         package='preprocess',
         executable='preprocess_node',
-        parameters=[{
-            'robot_name': robot_model,
-            'world': world_name,
-            'boxes_file': ParameterValue(
-                PythonExpression(["'", WORLDS_DIR, "' + '", world_name, "' + '.boxes'"]),
-                value_type=str),
-            'scan_rate_hz': 10.0,
-            'v_samples': 128,
-            'remove_box': ParameterValue(
-                PythonExpression([
-                    "'disappearing_wall' if '", world_name, "' == 'divider_room' else ''"]),
-                value_type=str),
-            'remove_after_sec': 30.0,
-            'lidar_offset_z': ParameterValue(
-                PythonExpression(["0.49 if '", robot_model, "' == 'ddmr' else 0.0"]),
-                value_type=float),
-            'use_sim_time': True,
-            'hold_pose': ParameterValue(
-                PythonExpression([
-                    "'true' if '", robot_model, "' == 'idealized_lidar' else 'false'"]),
-                value_type=bool),
-        }],
+        parameters=[
+            mission_file,
+            {
+                'robot_name': robot_model,
+                'world': world_name,
+                'boxes_file': ParameterValue(
+                    PythonExpression(["'", WORLDS_DIR, "' + '", world_name, "' + '.boxes'"]),
+                    value_type=str),
+                'scan_rate_hz': 10.0,
+                'v_samples': 128,
+                'remove_box': ParameterValue(
+                    PythonExpression([
+                        "'disappearing_wall' if '", world_name, "' == 'divider_room' else ''"]),
+                    value_type=str),
+                'lidar_offset_z': ParameterValue(
+                    PythonExpression(["0.49 if '", robot_model, "' == 'ddmr' else 0.0"]),
+                    value_type=float),
+                'use_sim_time': True,
+                'hold_pose': ParameterValue(
+                    PythonExpression([
+                        "'true' if '", robot_model, "' == 'idealized_lidar' else 'false'"]),
+                    value_type=bool),
+            },
+        ],
         output='screen',
     )
 

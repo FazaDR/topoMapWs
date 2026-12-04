@@ -306,7 +306,7 @@ MappingNode::MappingNode()
 
 MappingNode::~MappingNode()
 {
-  if (save_map_on_shutdown_ && !run_prefix_.empty()) {
+  if (save_map_on_shutdown_ && !final_saved_ && !run_prefix_.empty()) {
     saveMap(run_prefix_);
   }
 }
@@ -351,7 +351,7 @@ void MappingNode::openMetrics(
       return;
     }
     metrics_file_ <<
-      "stamp_s,points,total_ms,total_nodes,layer1_nodes,dropped_total\n";
+      "stamp_s,points,total_ms,total_nodes,layer1_nodes,dropped_total,wall_removed\n";
     RCLCPP_INFO(get_logger(), "Run folder: %s", run_dir.c_str());
   }
 }
@@ -367,7 +367,8 @@ void MappingNode::writeMetricsRow(
 
   metrics_file_ << std::fixed << std::setprecision(6) << stamp_s << ','
                 << points << ',' << std::setprecision(3) << total_ms << ','
-                << total_nodes << ',' << l1.node_count() << ',' << dropped_frames_ << '\n';
+                << total_nodes << ',' << l1.node_count() << ',' << dropped_frames_ << ','
+                << (wall_removed_seen_ ? 1 : 0) << '\n';
   // Flushing every row is costly; in replay it is flushed once at the end.
   if (replay_bag_.empty()) {
     metrics_file_.flush();
@@ -492,6 +493,8 @@ void MappingNode::processScan(const preprocess::msg::ProcessedScan & msg)
   }
   q.normalize();
 
+  wall_removed_seen_ = wall_removed_seen_ || msg.wall_removed;
+
   const atc_core::Vec3 base(
     static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z));
   const atc_core::Vec3 sensor = base + q * lidar_offset_;
@@ -513,6 +516,11 @@ void MappingNode::processScan(const preprocess::msg::ProcessedScan & msg)
 
   writeMetricsRow(
     rclcpp::Time(msg.header.stamp).seconds(), cloud.size(), ms, total_nodes);
+
+  if (msg.mission_complete && !final_saved_ && !run_prefix_.empty()) {
+    saveMap(run_prefix_ + "_final");
+    final_saved_ = true;
+  }
 
   RCLCPP_INFO_THROTTLE(
     get_logger(), steady_clock_, 2000,
@@ -615,6 +623,9 @@ void MappingNode::runReplay()
     }
 
     processScan(msg);
+    if (final_saved_) {
+      break;
+    }
   }
 
   if (metrics_file_.is_open()) {

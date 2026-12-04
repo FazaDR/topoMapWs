@@ -34,12 +34,17 @@ def generate_launch_description():
         value=MODELS_DIR
     )
 
-    gazebo = ExecuteProcess(
+    gazebo_server = ExecuteProcess(
         cmd=[
-            'gz', 'sim', 'run',
+            'gz', 'sim', '-s',
             PythonExpression(["'", WORLDS_DIR, "' + '", world_name, "' + '.world'"])
         ],
         output='screen'
+    )
+
+    gazebo_gui = TimerAction(
+        period=2.0,
+        actions=[ExecuteProcess(cmd=['gz', 'sim', '-g'], output='screen')],
     )
 
     spawn_robot = TimerAction(
@@ -72,23 +77,14 @@ def generate_launch_description():
                         world_name, "' == 'divider_room' else "
                         "'0.65' if '", robot_model, "' == 'idealized_lidar' else '0.16'",
                     ]),
+                    '-Y',
+                    PythonExpression([
+                        "'1.57079632679' if '", world_name, "' == 'divider_room' else '0.0'",
+                    ]),
                 ],
                 output='screen',
             ),
         ],
-    )
-
-    remove_divider = Node(
-        package='scenarios',
-        executable='scenario_event_node',
-        parameters=[{
-            'world': world_name,
-            'model': 'disappearing_wall',
-            'remove_after_sec': 30.0,
-            'use_sim_time': True,
-        }],
-        condition=IfCondition(PythonExpression(["'", world_name, "' == 'divider_room'"])),
-        output='screen',
     )
 
     point_bridge = Node(
@@ -124,7 +120,11 @@ def generate_launch_description():
                     PythonExpression(["'", WORLDS_DIR, "' + '", world_name, "' + '.boxes'"]),
                     value_type=str),
                 'scan_rate_hz': 10.0,
-                'v_samples': 128,
+                'points_per_second': 320000.0,
+                'v_min_deg': -45.0,
+                'v_max_deg': 45.0,
+                'angular_jitter_deg': 0.0,
+                'publish_separate_outputs': True,
                 'remove_box': ParameterValue(
                     PythonExpression([
                         "'disappearing_wall' if '", world_name, "' == 'divider_room' else ''"]),
@@ -177,6 +177,9 @@ def generate_launch_description():
             '-s', 'sqlite3',
             '/points/points',
             '/mapping/processed_scan',
+            '/mapping/global_cloud',
+            '/mapping/global_pose',
+            '/mission/events',
             '/clock',
             '/tf',
             '/tf_static',
@@ -207,9 +210,9 @@ def generate_launch_description():
             'bag_prefix', default_value='topomap_lidar',
             description='Bag filename prefix used by rosbag2 record'),
         gz_resource_path,
-        gazebo,
+        gazebo_server,
         spawn_robot,
-        remove_divider,
+        gazebo_gui,
         clock_bridge,
         point_bridge,
         cmd_vel_bridge,

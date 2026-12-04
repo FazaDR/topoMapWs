@@ -52,6 +52,8 @@ private:
   bool save_map_on_shutdown_ = false;
   std::string output_dir_;
   std::string run_prefix_;
+  bool wall_removed_seen_{false};
+  bool final_saved_{false};
 
   // ---------------- processing ----------------
   void scanCallback(const preprocess::msg::ProcessedScan::SharedPtr msg);

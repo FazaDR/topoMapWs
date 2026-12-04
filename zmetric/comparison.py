@@ -59,10 +59,13 @@ def load_metrics(run, nodes_col):
 
 
 def load_nodes(run, layer):
-    f = run / f"map_layer{layer}_nodes.csv"
-    if not f.exists():
-        sys.exit(f"missing {f} (map is only saved with replay.save_map / "
-                 f"metrics.save_map_on_shutdown)")
+    for stem in (f"map_final_layer{layer}", f"map_layer{layer}"):
+        f = run / f"{stem}_nodes.csv"
+        if f.exists():
+            break
+    else:
+        sys.exit(f"missing map_final_layer{layer}_nodes.csv / map_layer{layer}_nodes.csv in {run} "
+                 f"(map is only saved with replay.save_map / metrics.save_map_on_shutdown)")
     d = np.atleast_1d(np.genfromtxt(f, delimiter=",", names=True))
     if d.size == 0 or "x" not in (d.dtype.names or ()):
         sys.exit(f"{f}: no nodes")
@@ -180,10 +183,10 @@ def evaluate(name, S, nodes, gt, thresholds, node_tol):
 # ----------------------------------------------------------------------------
 GT_PATH = "/home/faza/topoMapWs/zmetric/gt_winding.npz"
 RUNS = [
-    "/home/faza/topoMapWs/zused/win_ideal_many_atc_nofree_20261129_033038",
-    "/home/faza/topoMapWs/zused/win_ideal_many_mlatc_nofree_20261129_033347",
-    "/home/faza/topoMapWs/zused/win_ideal_many_atc_free_20261129_032248",
-    "/home/faza/topoMapWs/zused/win_ideal_many_mlatc_free_20261129_031954",
+    "/home/faza/topoMapWs/zused/win_ideal_atc_free_20261202_225209",
+    "/home/faza/topoMapWs/zused/win_ideal_atc_nofree_20261202_224836",
+    "/home/faza/topoMapWs/zused/win_ideal_mlatc_free_20261202_225430",
+    "/home/faza/topoMapWs/zused/win_ideal_mlatc_nofree_20261202_225052",
 ]
 LAYER = 0                       # map_layer0_*.csv = leaf layer ("layer 1" = metrics column layer1_nodes)
 NODES_COL = "layer1_nodes"      # x axis of the time plot

@@ -10,10 +10,10 @@
     qos_depth: 10
 
     # ---- shared algorithm parameters ----
-    lambda_points: 1000               # papers use 4000
+    lambda_points: 4000               # papers use 4000
     seed: 42
     deg_max_deg: 30.0
-    theta_thr_deg: 180.0               # 135
+    theta_thr_deg: 135.0               # 135
     pool_mode: "s1"
 
     # ---- ATC only ----
@@ -24,12 +24,12 @@
     base_vigilance: 0.2                # MLATC paper: 0.5
     alpha: 4.0
 
-    # ---- free-area deletion (used when free_area_enabled is true) ----
+    # ---- free-area deletion (used when free_area_enabled is true) ----    
     free_area:
       sectors: 24
       horizontal_band: 0.15
-      distance: 0.3
-      fov_degrees: 360.0
+      distance: 0.25
+      fov_degrees: 180.0
       margin: 0.1
 
     # ---- RViz visualization ----

@@ -2,10 +2,13 @@
   ros__parameters:
     # Local coordinates relative to the spawn at (-3.1, -4.0).
     waypoints: [
-      0.1, 8.7,
-      6.1, 8.7,
-      6.1, 4.0,     # index 2: world position (3, 0), trigger removal here
-      0.1, 4.0,     # return leg crosses the removed gap
-      0.1, 0.0,
+      0.0, 8.7,     # 0 forward
+      6.0, 8.7,     # 1
+      6.0, 0.0,     # 2 last forward waypoint
+      6.0, 8.7,     # 3 backward
+      0.0, 8.7,     # 4
+      0.0, 0.0,     # 5 back at spawn = mission complete
     ]
-    remove_after_waypoint: 2
+    # Wall vanishes when waypoint index 2 is reached (0-based; -1 = never).
+    disappear_after: 2
+    trigger_radius: 0.15

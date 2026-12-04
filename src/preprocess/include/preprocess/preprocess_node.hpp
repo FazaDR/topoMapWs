@@ -7,6 +7,7 @@
 #include <mutex>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <rclcpp/rclcpp.hpp>
@@ -14,6 +15,7 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
+#include <std_msgs/msg/string.hpp>
 
 #include <gz/msgs/pose_v.pb.h>
 #include <gz/transport/Node.hh>
@@ -55,6 +57,9 @@ private:
 
   // ROS
   rclcpp::Publisher<preprocess::msg::ProcessedScan>::SharedPtr processed_scan_pub_;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr global_cloud_pub_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr global_pose_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr event_pub_;
   rclcpp::TimerBase::SharedPtr process_timer_;
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
 
@@ -63,6 +68,7 @@ private:
 
   // Parameters
   std::string robot_name_;
+  std::string world_;
   Eigen::Vector3f lidar_offset_;
   double pose_buffer_s_{3.0};
   double max_wait_s_{0.25};
@@ -70,20 +76,26 @@ private:
   double tf_period_s_{0.01};
   double last_tf_t_{-1e9};          // Gazebo thread only
   bool hold_pose_{false};
+  bool publish_separate_outputs_{false};
 
   // Virtual lidar
   std::vector<Box> boxes_;
-  std::vector<Eigen::Vector3f> ray_dirs_;   // unit vectors in the sensor frame
+  size_t points_per_frame_{64000};
+  double el_cycles_per_frame_{253.414213562373};
+  double v_min_rad_{-0.7853981633974483};
+  double v_max_rad_{0.7853981633974483};
+  double jitter_rad_{0.0};
   double scan_period_s_{0.2};
   float min_range_{0.3f};
   float max_range_{20.0f};
   double range_noise_std_{0.0};
   std::string remove_box_;
-  double trigger_x_{0.0};
-  double trigger_y_{0.0};
+  int disappear_after_{-1};
   double trigger_radius_{0.3};
-  bool trigger_armed_{false};
   bool wall_removed_{false};                 // process timer thread only
+  std::vector<std::pair<double, double>> wps_;
+  size_t next_wp_{0};
+  bool mission_complete_{false};
   std::mt19937 rng_;
 
   // Scan scheduling (guarded by mutex_)
@@ -110,10 +122,13 @@ private:
 
   // Helpers
   void loadBoxes(const std::string &path);
-  void buildRays(int h_samples, int v_samples, double v_half_fov_rad);
+  void configurePattern(
+    double points_per_second, double rate_hz, double v_min_deg, double v_max_deg);
   void scheduleScans();                                            // call with mutex_ held
   bool lookupPose(double ts, PoseSample &out, bool &held) const;   // call with mutex_ held
   void publishTF(const PoseSample &s);
+  void advanceMission(double lx, double ly, double stamp);
+  void publishEvent(const std::string & text, double stamp);
 
   sensor_msgs::msg::PointCloud2 castScan(
     double stamp, const Eigen::Vector3f &pos, const Eigen::Quaternionf &q);

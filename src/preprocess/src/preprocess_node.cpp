@@ -10,6 +10,9 @@
 #include <utility>
 #include <vector>
 
+#include <gz/msgs/boolean.pb.h>
+#include <gz/msgs/entity.pb.h>
+
 #include <pcl_conversions/pcl_conversions.h>
 
 #include <pcl/point_cloud.h>
@@ -35,71 +38,97 @@ PreprocessNode::PreprocessNode()
 : Node("preprocess_node")
 {
   robot_name_ = declare_parameter<std::string>("robot_name", "ddmr");
-  const auto world = declare_parameter<std::string>("world", "winding_room");
+  world_ = declare_parameter<std::string>("world", "winding_room");
   const double offset_z = declare_parameter<double>("lidar_offset_z", 0.49);
   pose_buffer_s_ = declare_parameter<double>("pose_buffer_s", 3.0);
   max_wait_s_ = declare_parameter<double>("max_wait_s", 0.25);
   max_interp_gap_s_ = declare_parameter<double>("max_interp_gap_s", 0.1);
   tf_period_s_ = declare_parameter<double>("tf_period_s", 0.01);
   hold_pose_ = declare_parameter<bool>("hold_pose", false);
+  publish_separate_outputs_ = declare_parameter<bool>("publish_separate_outputs", false);
 
   // virtual lidar
   const std::string boxes_file = declare_parameter<std::string>("boxes_file", "");
   const double rate_hz = declare_parameter<double>("scan_rate_hz", 5.0);
-  const int h_samples = static_cast<int>(declare_parameter<int>("h_samples", 256));
-  const int v_samples = static_cast<int>(declare_parameter<int>("v_samples", 64));
-  const double v_half_fov_deg = declare_parameter<double>("v_half_fov_deg", 45.0);
+  const double points_per_second =
+    declare_parameter<double>("points_per_second", 320000.0);
+  const double v_min_deg = declare_parameter<double>("v_min_deg", -45.0);
+  const double v_max_deg = declare_parameter<double>("v_max_deg", 45.0);
+  const double jitter_deg = declare_parameter<double>("angular_jitter_deg", 0.0);
+  jitter_rad_ = jitter_deg * M_PI / 180.0;
   min_range_ = static_cast<float>(declare_parameter<double>("min_range", 0.3));
   max_range_ = static_cast<float>(declare_parameter<double>("max_range", 20.0));
   range_noise_std_ = declare_parameter<double>("range_noise_std", 0.0);
   remove_box_ = declare_parameter<std::string>("remove_box", "");
+  disappear_after_ = declare_parameter<int>("disappear_after", -1);
   const auto waypoints =
     declare_parameter<std::vector<double>>("waypoints", std::vector<double>{});
-  const int remove_after_waypoint = declare_parameter<int>("remove_after_waypoint", -1);
   trigger_radius_ = declare_parameter<double>("trigger_radius", 0.3);
   rng_.seed(static_cast<uint32_t>(declare_parameter<int>("seed", 1)));
 
-  if (rate_hz <= 0.0 || h_samples < 1 || v_samples < 1) {
-    throw std::invalid_argument("scan_rate_hz, h_samples, v_samples must be positive");
+  if (rate_hz <= 0.0 || points_per_second <= 0.0 || v_max_deg <= v_min_deg ||
+    jitter_deg < 0.0)
+  {
+    throw std::invalid_argument(
+            "scan_rate_hz and points_per_second must be positive, v_max_deg > v_min_deg");
   }
   if (trigger_radius_ < 0.0) {
     throw std::invalid_argument("trigger_radius must be non-negative");
   }
-  if (remove_after_waypoint >= 0) {
-    const size_t waypoint_index = static_cast<size_t>(remove_after_waypoint);
-    if (waypoints.size() % 2 != 0 || waypoint_index >= waypoints.size() / 2) {
-      throw std::invalid_argument(
-              "remove_after_waypoint must index a waypoint in the flat waypoints array");
+  if (waypoints.size() % 2 != 0) {
+    throw std::invalid_argument("waypoints must be x,y pairs");
+  }
+  for (size_t i = 0; i + 1 < waypoints.size(); i += 2) {
+    wps_.emplace_back(waypoints[i], waypoints[i + 1]);
+  }
+  loadBoxes(boxes_file);
+  event_pub_ = create_publisher<std_msgs::msg::String>("/mission/events", 10);
+  if (!remove_box_.empty()) {
+    const bool found = std::any_of(
+      boxes_.begin(), boxes_.end(),
+      [&](const Box & b) {return b.name == remove_box_;});
+    if (!found) {
+      throw std::runtime_error("remove_box '" + remove_box_ + "' not in boxes file");
     }
-    if (remove_box_.empty()) {
-      throw std::invalid_argument("remove_box is required when remove_after_waypoint is set");
+    if (disappear_after_ < 0) {
+      RCLCPP_WARN(
+        get_logger(), "remove_box set but disappear_after < 0: wall never disappears.");
+    } else if (static_cast<std::size_t>(disappear_after_) >= wps_.size()) {
+      throw std::invalid_argument("disappear_after is beyond the last waypoint");
     }
-    trigger_x_ = waypoints[2 * waypoint_index];
-    trigger_y_ = waypoints[2 * waypoint_index + 1];
-    trigger_armed_ = true;
   }
   scan_period_s_ = 1.0 / rate_hz;
-
-  loadBoxes(boxes_file);
-  buildRays(h_samples, v_samples, v_half_fov_deg * M_PI / 180.0);
+  configurePattern(points_per_second, rate_hz, v_min_deg, v_max_deg);
 
   tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
   lidar_offset_ << 0.0f, 0.0f, static_cast<float>(offset_z);
 
   processed_scan_pub_ = create_publisher<preprocess::msg::ProcessedScan>(
     "/mapping/processed_scan", rclcpp::SensorDataQoS());
+  if (publish_separate_outputs_) {
+    global_cloud_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
+      "/mapping/global_cloud", rclcpp::QoS(10));
+    global_pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>(
+      "/mapping/global_pose", rclcpp::QoS(10));
+  }
 
   gz_node_.Subscribe(
-    "/world/" + world + "/dynamic_pose/info", &PreprocessNode::poseCallback, this);
+    "/world/" + world_ + "/dynamic_pose/info", &PreprocessNode::poseCallback, this);
 
   process_timer_ = create_wall_timer(
     std::chrono::milliseconds(5), std::bind(&PreprocessNode::processPending, this));
 
   RCLCPP_INFO(
     get_logger(),
-    "Virtual lidar for '%s': %zu boxes, %d x %d rays, %.1f Hz, range [%.2f, %.1f] m, noise %.3f m.",
-    robot_name_.c_str(), boxes_.size(), h_samples, v_samples, rate_hz,
-    min_range_, max_range_, range_noise_std_);
+    "Virtual lidar for '%s': %zu boxes, %.1f Hz, range [%.2f, %.1f] m, noise %.3f m.",
+    robot_name_.c_str(), boxes_.size(), rate_hz, min_range_, max_range_, range_noise_std_);
+  RCLCPP_INFO(
+    get_logger(),
+    "Scan: %zu rays/frame, vertical [%.1f, %.1f] deg, %.3f elevation cycles/frame",
+    points_per_frame_, v_min_deg, v_max_deg, el_cycles_per_frame_);
+  RCLCPP_INFO(
+    get_logger(), "Separate global cloud/pose topics: %s",
+    publish_separate_outputs_ ? "enabled" : "disabled");
 }
 
 // ---------------------------------------------------------------------------
@@ -143,22 +172,20 @@ void PreprocessNode::loadBoxes(const std::string &path)
   }
 }
 
-// Same layout as the old gpu_lidar: azimuth 0..2pi (+X, counter-clockwise), elevation +-fov.
-void PreprocessNode::buildRays(int h_samples, int v_samples, double v_half_fov_rad)
+void PreprocessNode::configurePattern(
+  double points_per_second, double rate_hz, double v_min_deg, double v_max_deg)
 {
-  ray_dirs_.clear();
-  ray_dirs_.reserve(static_cast<size_t>(h_samples) * v_samples);
-  for (int j = 0; j < v_samples; ++j) {
-    const double el = (v_samples > 1) ?
-      -v_half_fov_rad + j * (2.0 * v_half_fov_rad) / (v_samples - 1) : 0.0;
-    for (int i = 0; i < h_samples; ++i) {
-      const double az = i * 2.0 * M_PI / h_samples;     // no duplicate ray at 2*pi
-      ray_dirs_.emplace_back(
-        static_cast<float>(std::cos(el) * std::cos(az)),
-        static_cast<float>(std::cos(el) * std::sin(az)),
-        static_cast<float>(std::sin(el)));
-    }
-  }
+  points_per_frame_ = std::max<size_t>(
+    1, static_cast<size_t>(std::llround(points_per_second / rate_hz)));
+  v_min_rad_ = v_min_deg * M_PI / 180.0;
+  v_max_rad_ = v_max_deg * M_PI / 180.0;
+
+  // Equal horizontal/elevation spacing gives this many zigzag traverses per frame.
+  const double vfov_deg = v_max_deg - v_min_deg;
+  const double traverses = std::sqrt(
+    static_cast<double>(points_per_frame_) * 360.0 / vfov_deg);
+  // The irrational fraction shifts the pattern between frames.
+  el_cycles_per_frame_ = std::floor(0.5 * traverses) + (std::sqrt(2.0) - 1.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +231,51 @@ void PreprocessNode::poseCallback(const gz::msgs::Pose_V &msg)
     }
     break;
   }
+}
+
+void PreprocessNode::advanceMission(double lx, double ly, double stamp)
+{
+  if (wps_.empty() || mission_complete_) {
+    return;
+  }
+  const auto & w = wps_[next_wp_];
+  if (std::hypot(lx - w.first, ly - w.second) > trigger_radius_) {
+    return;
+  }
+
+  const int reached = static_cast<int>(next_wp_);
+  if (!wall_removed_ && !remove_box_.empty() && reached == disappear_after_) {
+    wall_removed_ = true;
+    {
+      gz::msgs::Entity req;
+      req.set_name(remove_box_);
+      req.set_type(gz::msgs::Entity::MODEL);
+      gz::msgs::Boolean rep;
+      bool ok = false;
+      const bool executed =
+        gz_node_.Request("/world/" + world_ + "/remove", req, 1000, rep, ok);
+      if (!executed || !ok || !rep.data()) {
+        RCLCPP_WARN(get_logger(), "Gazebo did not remove model '%s'.", remove_box_.c_str());
+      }
+    }
+    RCLCPP_INFO(
+      get_logger(), "Waypoint %d reached at t=%.3f: wall '%s' removed",
+      reached, stamp, remove_box_.c_str());
+    publishEvent("wall_removed waypoint=" + std::to_string(reached), stamp);
+  }
+
+  if (++next_wp_ >= wps_.size()) {
+    mission_complete_ = true;
+    RCLCPP_INFO(get_logger(), "Mission complete at t=%.3f (stop the bag now)", stamp);
+    publishEvent("mission_complete", stamp);
+  }
+}
+
+void PreprocessNode::publishEvent(const std::string & text, double stamp)
+{
+  std_msgs::msg::String m;
+  m.data = text + " t=" + std::to_string(stamp);
+  event_pub_->publish(m);
 }
 
 void PreprocessNode::publishTF(const PoseSample &s)
@@ -332,17 +404,6 @@ void PreprocessNode::processPending()
   }
 
   for (auto & r : ready) {
-    // Mission waypoints are local to the robot's initial world position.
-    const double local_x = r.pose.p.x() - r.origin_x;
-    const double local_y = r.pose.p.y() - r.origin_y;
-    if (trigger_armed_ && !wall_removed_ &&
-      std::hypot(local_x - trigger_x_, local_y - trigger_y_) <= trigger_radius_)
-    {
-      wall_removed_ = true;
-      RCLCPP_INFO(
-        get_logger(), "Wall '%s' removed at t=%.3f", remove_box_.c_str(), r.stamp);
-    }
-
     const Eigen::Vector3f & pos = r.pose.p;
     const Eigen::Quaternionf & q = r.pose.q;
 
@@ -365,8 +426,17 @@ void PreprocessNode::processPending()
     processed.source_frame_id = source_frame_id_++;
     processed.cloud = output;
     processed.robot_pose = pose;
+    processed.wall_removed = wall_removed_;
+    processed.mission_complete = mission_complete_;
     processed_scan_pub_->publish(processed);
+    if (publish_separate_outputs_) {
+      global_cloud_pub_->publish(output);
+      global_pose_pub_->publish(pose);
+    }
     ++n_processed_;
+
+    advanceMission(
+      r.pose.p.x() - r.origin_x, r.pose.p.y() - r.origin_y, r.stamp);
   }
 
   if (!ready.empty()) {
@@ -407,9 +477,30 @@ sensor_msgs::msg::PointCloud2 PreprocessNode::castScan(
   constexpr float kInf = std::numeric_limits<float>::infinity();
 
   pcl::PointCloud<pcl::PointXYZ> out;
-  out.reserve(ray_dirs_.size());
+  const double frame_k = stamp / scan_period_s_;
+  const double vspan = v_max_rad_ - v_min_rad_;
+  std::normal_distribution<float> jitter(0.0f, static_cast<float>(jitter_rad_));
+  const bool jittery = jitter_rad_ > 0.0;
 
-  for (const auto & dl : ray_dirs_) {
+  out.reserve(points_per_frame_);
+  for (size_t n = 0; n < points_per_frame_; ++n) {
+    const double u =
+      (static_cast<double>(n) + 0.5) / static_cast<double>(points_per_frame_);
+    const double t = frame_k + u;
+    double az = 2.0 * M_PI * (t - std::floor(t));
+    const double c = el_cycles_per_frame_ * t;
+    const double f = c - std::floor(c);
+    const double tri = f < 0.5 ? 4.0 * f - 1.0 : 3.0 - 4.0 * f;
+    double el = v_min_rad_ + vspan * 0.5 * (tri + 1.0);
+    if (jittery) {
+      az += jitter(rng_);
+      el += jitter(rng_);
+    }
+
+    const Eigen::Vector3f dl(
+      static_cast<float>(std::cos(el) * std::cos(az)),
+      static_cast<float>(std::cos(el) * std::sin(az)),
+      static_cast<float>(std::sin(el)));
     const Eigen::Vector3f d = R * dl;
     float best = max_range_;
     bool hit = false;
@@ -419,15 +510,15 @@ sensor_msgs::msg::PointCloud2 PreprocessNode::castScan(
       float tmin = -kInf;
       float tmax = kInf;
       bool miss = false;
-      for (int i = 0; i < 3; ++i) {
-        if (std::abs(dd[i]) < 1e-9f) {
-          if (std::abs(a.o[i]) > a.b->h[i]) {
+      for (int axis = 0; axis < 3; ++axis) {
+        if (std::abs(dd[axis]) < 1e-9f) {
+          if (std::abs(a.o[axis]) > a.b->h[axis]) {
             miss = true;
             break;
           }
         } else {
-          float t1 = (-a.b->h[i] - a.o[i]) / dd[i];
-          float t2 = (a.b->h[i] - a.o[i]) / dd[i];
+          float t1 = (-a.b->h[axis] - a.o[axis]) / dd[axis];
+          float t2 = (a.b->h[axis] - a.o[axis]) / dd[axis];
           if (t1 > t2) {
             std::swap(t1, t2);
           }

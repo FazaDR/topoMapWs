@@ -35,6 +35,7 @@ target_include_directories(preprocess_node PRIVATE include)
 
 ament_target_dependencies(preprocess_node
   rclcpp
+  std_msgs
   sensor_msgs
   geometry_msgs
   tf2_ros

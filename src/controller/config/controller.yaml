@@ -3,7 +3,7 @@ idealized_lidar_controller:
     model: "idealized_lidar"
     control_period: 0.02          # [s] sim time
     goal_tolerance: 0.05          # [m]
-    speed: 4.0                    # [m/s]
+    speed: 1.0                    # [m/s]
     turn_mode: "smooth"           # "snap" or "smooth"
     max_yaw_rate: 1.0             # [rad/s] smooth mode
     align_threshold_deg: 2.0

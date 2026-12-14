@@ -1,9 +1,12 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
+
+RECORD_BAG_DIR = '/home/faza/topoMapWs/recordBag'
 
 
 def generate_launch_description():
@@ -13,6 +16,11 @@ def generate_launch_description():
     params_file = LaunchConfiguration('params_file')
     output_dir = LaunchConfiguration('output_dir')
     replay_bag = LaunchConfiguration('replay_bag')
+    replay_bag_path = PythonExpression([
+        "'' if '", replay_bag, "' == '' else ('", replay_bag,
+        "' if '", replay_bag, "'.startswith('/') else '",
+        RECORD_BAG_DIR, "/' + '", replay_bag, "')"
+    ])
     replay_rate = LaunchConfiguration('replay_rate')
     replay_storage = LaunchConfiguration('replay_storage')
     save_map = LaunchConfiguration('save_map')
@@ -34,7 +42,7 @@ def generate_launch_description():
                 'use_sim_time': ParameterValue(use_sim_time, value_type=bool),
                 'metrics.output_dir': ParameterValue(output_dir, value_type=str),
                 'metrics.run_name': ParameterValue(run_name, value_type=str),
-                'replay.bag': ParameterValue(replay_bag, value_type=str),
+                'replay.bag': ParameterValue(replay_bag_path, value_type=str),
                 'replay.rate': ParameterValue(replay_rate, value_type=float),
                 'replay.storage_id': ParameterValue(replay_storage, value_type=str),
                 'replay.save_map': ParameterValue(save_map, value_type=bool),

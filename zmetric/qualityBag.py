@@ -32,7 +32,7 @@ STORAGE_ID    = "sqlite3"
 TOPIC         = "/mapping/processed_scan"
 TF_TOPIC      = "/tf"
 TF_CHILD      = "base_link"
-GT_PATH       = "/home/faza/topoMapWs/zmetric/gt_winding.npz"
+GT_PATH       = "/home/faza/topoMapWs/src/scenarios/groundTruths/gt_winding.npz"
 GT_MODULE     = "ground_truth"          # module with class GroundTruth (change if your file is gt.py)
 
 Z_MIN         = 0.10                    # wall slice: hides the floor

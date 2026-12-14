@@ -181,7 +181,7 @@ def evaluate(name, S, nodes, gt, thresholds, node_tol):
 # ----------------------------------------------------------------------------
 # SETTINGS (edit here)
 # ----------------------------------------------------------------------------
-GT_PATH = "/home/faza/topoMapWs/zmetric/gt_winding.npz"
+GT_PATH = "/home/faza/topoMapWs/src/scenarios/groundTruths/gt_winding.npz"
 RUNS = [
     "/home/faza/topoMapWs/zused/win_ideal_atc_free_20261202_225209",
     "/home/faza/topoMapWs/zused/win_ideal_atc_nofree_20261202_224836",

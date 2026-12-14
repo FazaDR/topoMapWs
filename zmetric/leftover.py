@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
  
-BOXES_FILE = Path("/home/faza/topoMapWs/src/scenarios/worlds/divider_room.boxes")
+BOXES_FILE = Path("/home/faza/topoMapWs/src/scenarios/groundTruths/divider_room.boxes")
 WALL_NAME = "disappearing_wall"
  
 BASE = Path("/home/faza/topoMapWs/zused/one80")

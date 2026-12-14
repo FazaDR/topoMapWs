@@ -10,7 +10,7 @@
     qos_depth: 10
 
     # ---- shared algorithm parameters ----
-    lambda_points: 4000               # papers use 4000
+    lambda_points: 9999999               # papers use 4000
     seed: 42
     deg_max_deg: 30.0
     theta_thr_deg: 135.0               # 135
@@ -49,7 +49,7 @@
 
     # ---- replay (set replay.bag to feed a bag directly into the mapper) ----
     replay:
-      bag: "/home/faza/topoMapWs/win_ideal"          # path to the bag directory; empty = live mode
+      bag: "/home/faza/topoMapWs/recordBag/win_ideal"  # path to the bag directory; empty = live mode
       storage_id: "sqlite3"  # "sqlite3" or "mcap"
       rate: 0.0              # 0 = as fast as possible, 1.0 = real time, 0.5 = half speed
       save_map: true         # write node/edge/hierarchy CSVs when the bag ends

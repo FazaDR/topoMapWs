@@ -55,6 +55,12 @@ private:
     Eigen::Vector3f h{Eigen::Vector3f::Zero()};
   };
 
+  struct ActiveBox
+  {
+    const Box *b;
+    Eigen::Vector3f o;
+  };
+
   // ROS
   rclcpp::Publisher<preprocess::msg::ProcessedScan>::SharedPtr processed_scan_pub_;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr global_cloud_pub_;
@@ -98,6 +104,23 @@ private:
   bool mission_complete_{false};
   std::mt19937 rng_;
 
+  std::string scan_mode_;
+  std::string scan_pattern_;
+  std::string grid_lattice_;
+  std::string grid_spin_;
+  double az_min_rad_{-M_PI};
+  double az_max_rad_{M_PI};
+  double h_res_rad_{0.2 * M_PI / 180.0};
+  double v_res_rad_{M_PI / 180.0};
+  double range_quant_{0.0};
+  double dropout_prob_{0.0};
+  double grid_spacing_{0.15};
+  double grid_radius_{20.0};
+  double grid_jitter_{0.0};
+  Eigen::Matrix3f mount_R_{Eigen::Matrix3f::Identity()};
+  size_t raster_n_az_{0};
+  size_t raster_n_el_{0};
+
   // Scan scheduling (guarded by mutex_)
   int64_t next_scan_k_{-1};
   double last_now_{0.0};
@@ -130,6 +153,12 @@ private:
   void advanceMission(double lx, double ly, double stamp);
   void publishEvent(const std::string & text, double stamp);
 
+  std::vector<ActiveBox> activeBoxes(const Eigen::Vector3f &origin) const;
+  bool nearestHit(
+    const std::vector<ActiveBox> &active, const Eigen::Vector3f &d,
+    float t_lo, float t_hi, float &t_out) const;
   sensor_msgs::msg::PointCloud2 castScan(
+    double stamp, const Eigen::Vector3f &pos, const Eigen::Quaternionf &q);
+  sensor_msgs::msg::PointCloud2 castGrid(
     double stamp, const Eigen::Vector3f &pos, const Eigen::Quaternionf &q);
 };

@@ -17,18 +17,18 @@ from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 
 # ============================ SETTINGS (edit here) ============================
-BAG_DIR      = "/home/faza/topoMapWs/win_256x256_new"
+BAG_DIR      = "/home/faza/topoMapWs/recordBag/long_room_grid_s0p8_idealized_lidar_20261214_155230_863495"
 STORAGE_ID   = "sqlite3"
 TOPIC        = "/mapping/processed_scan"
 TF_TOPIC     = "/tf"
 TF_CHILD     = "base_link"
-GT_PATH      = "/home/faza/topoMapWs/zmetric/gt_winding.npz"   # None = no ground truth
+GT_PATH      = "/home/faza/topoMapWs/src/scenarios/groundTruths/gt_long.npz"   # None = no ground truth
 GT_MODULE    = "ground_truth"
 
 BG_STRIDE    = 12          # keep every Nth point of every scan in the accumulated cloud
 SCAN_STRIDE  = 2           # keep every Nth point for the current scan
 Z_MIN_SHOW   = -1        # hide the floor (set -1 to show it)
-Z_MAX_SHOW   = 3.0
+Z_MAX_SHOW   = 1000.0
 BG_COLOR_BY  = "frame"     # "frame" | "height"
 ERR_CLIM     = 0.5         # distance-to-GT color scale [m]
 MAX_FRAMES   = None

@@ -19,7 +19,7 @@ MAP_DIR = Path(
 )
 
 GT_PATH = Path(
-    "/home/faza/topoMapWs/zmetric/gt_winding.npz"
+    "/home/faza/topoMapWs/src/scenarios/groundTruths/gt_winding.npz"
 )
 
 NODE_THRESHOLD = 0.25       # Maximum node-to-surface distance (m)

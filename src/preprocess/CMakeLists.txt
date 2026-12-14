@@ -60,6 +60,10 @@ install(DIRECTORY include/
   DESTINATION include
 )
 
+install(DIRECTORY config/
+  DESTINATION share/${PROJECT_NAME}/config
+)
+
 ament_export_dependencies(rosidl_default_runtime)
 
 if(NOT CMAKE_BUILD_TYPE)

@@ -40,7 +40,7 @@ target_link_libraries(scenario_event_node
 # find_package(<dependency> REQUIRED)
 
 install(
-  DIRECTORY models worlds
+  DIRECTORY models worlds groundTruths
   DESTINATION share/${PROJECT_NAME}
 )
 

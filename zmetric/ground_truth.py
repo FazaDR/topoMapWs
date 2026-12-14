@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Ground truth from an SDF world: oriented boxes -> surface points + 2D occupancy grid.
+Generate box files and ground truth archives from SDF worlds.
 
   python ground_truth.py
+  python ground_truth.py --world long_room
 
-Edit WORLD_DIR, WORLD_NAME, and OUTPUT_PATH below to choose the world and output file.
 Supports: <model>/<link>/<collision>/<geometry>/<box>, nested poses
 (model * link * collision), <include>, roll/pitch/yaw rotation.
 Ignores non-box geometry (a warning is printed).
@@ -15,10 +15,17 @@ from pathlib import Path
 
 import numpy as np
 
-WORLD_DIR = Path("/home/faza/topoMapWs/src/scenarios/worlds")
-WORLD_NAME = "long_room"
-MODELS_DIR = Path("/home/faza/topoMapWs/src/scenarios/models")
-OUTPUT_PATH = Path("/home/faza/topoMapWs/zmetric/gt_long.npz")
+REPOSITORY_DIR = Path(__file__).resolve().parents[1]
+SCENARIOS_DIR = REPOSITORY_DIR / "src" / "scenarios"
+WORLD_DIR = SCENARIOS_DIR / "worlds"
+GROUND_TRUTH_DIR = SCENARIOS_DIR / "groundTruths"
+MODELS_DIR = SCENARIOS_DIR / "models"
+WORLD_NAMES = ("winding_room", "divider_room", "long_room")
+GT_FILENAMES = {
+    "winding_room": "gt_winding.npz",
+    "divider_room": "gt_divider.npz",
+    "long_room": "gt_long.npz",
+}
 
 
 # ----------------------------------------------------------------------------
@@ -258,13 +265,24 @@ def from_world(world, exclude=(), models_dir=None):
     return GroundTruth(names, centers, Rs, halves)
 
 
+def save_boxes(boxes, path):
+    with path.open("w") as f:
+        f.write("# name cx cy cz  R(row-major, 9)  hx hy hz\n")
+        for name, center, rotation, half_size in boxes:
+            values = list(center) + list(rotation.reshape(-1)) + list(half_size)
+            f.write(name + " " + " ".join(f"{value:.6f}" for value in values) + "\n")
+
+
 # ----------------------------------------------------------------------------
 # CLI
 # ----------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--exclude", nargs="*", default=[], help="model names to leave out")
+    ap.add_argument(
+        "--world", action="append", choices=WORLD_NAMES,
+        help="world to generate (repeatable; default: all worlds)")
+    ap.add_argument("--exclude", nargs="*", default=[], help="model names to leave out of GT")
     ap.add_argument("--step", type=float, default=0.05, help="surface sample spacing [m]")
     ap.add_argument("--res", type=float, default=0.05, help="grid resolution [m]")
     ap.add_argument("--robot-radius", type=float, default=0.3)
@@ -273,19 +291,31 @@ def main():
     ap.add_argument("--preview", default=None, help="save a PNG preview here")
     a = ap.parse_args()
 
-    world_path = WORLD_DIR / f"{WORLD_NAME}.world"
-    gt = from_world(world_path, a.exclude, MODELS_DIR)
-    gt.sample_surface(a.step)
-    gt.build_grid(a.res, a.z_min, a.z_max, a.robot_radius)
-    gt.save(OUTPUT_PATH)
+    worlds = a.world or WORLD_NAMES
+    if a.preview and len(worlds) != 1:
+        ap.error("--preview requires exactly one --world")
 
-    print(f"{len(gt.names)} boxes: {sorted(set(gt.names))}")
-    print(f"surface points: {len(gt.surface)}")
-    print(f"grid: {gt.grid.shape} @ {gt.res} m, origin {gt.origin}, "
-          f"occupied {gt.grid.mean():.1%}, inflated {gt.grid_inflated.mean():.1%}")
-    print(f"saved {OUTPUT_PATH}")
+    GROUND_TRUTH_DIR.mkdir(parents=True, exist_ok=True)
+    for world_name in worlds:
+        world_path = WORLD_DIR / f"{world_name}.world"
+        boxes = load_boxes(world_path, models_dir=MODELS_DIR)
+        boxes_path = GROUND_TRUTH_DIR / f"{world_name}.boxes"
+        save_boxes(boxes, boxes_path)
 
-    if a.preview:
+        gt = from_world(world_path, a.exclude, MODELS_DIR)
+        gt.sample_surface(a.step)
+        gt.build_grid(a.res, a.z_min, a.z_max, a.robot_radius)
+        output_path = GROUND_TRUTH_DIR / GT_FILENAMES[world_name]
+        gt.save(output_path)
+
+        print(f"{world_name}: {len(gt.names)} boxes: {sorted(set(gt.names))}")
+        print(f"surface points: {len(gt.surface)}")
+        print(f"grid: {gt.grid.shape} @ {gt.res} m, origin {gt.origin}, "
+              f"occupied {gt.grid.mean():.1%}, inflated {gt.grid_inflated.mean():.1%}")
+        print(f"saved {boxes_path} and {output_path}")
+
+        if not a.preview:
+            continue
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt

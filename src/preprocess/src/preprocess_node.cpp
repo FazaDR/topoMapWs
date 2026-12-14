@@ -32,6 +32,16 @@ builtin_interfaces::msg::Time toStamp(double t)
   }
   return s;
 }
+
+sensor_msgs::msg::PointCloud2 toPointCloud(
+  const pcl::PointCloud<pcl::PointXYZ> &cloud, double stamp)
+{
+  sensor_msgs::msg::PointCloud2 result;
+  pcl::toROSMsg(cloud, result);
+  result.header.frame_id = "map";
+  result.header.stamp = toStamp(stamp);
+  return result;
+}
 }  // namespace
 
 PreprocessNode::PreprocessNode()
@@ -59,6 +69,22 @@ PreprocessNode::PreprocessNode()
   min_range_ = static_cast<float>(declare_parameter<double>("min_range", 0.3));
   max_range_ = static_cast<float>(declare_parameter<double>("max_range", 20.0));
   range_noise_std_ = declare_parameter<double>("range_noise_std", 0.0);
+
+  scan_mode_ = declare_parameter<std::string>("scan_mode", "lidar");
+  scan_pattern_ = declare_parameter<std::string>("scan_pattern", "zigzag");
+  const double az_min_deg = declare_parameter<double>("az_min_deg", -180.0);
+  const double az_max_deg = declare_parameter<double>("az_max_deg", 180.0);
+  const double mount_pitch_deg = declare_parameter<double>("mount_pitch_deg", 0.0);
+  const double h_resolution_deg = declare_parameter<double>("h_resolution_deg", 0.2);
+  const double v_resolution_deg = declare_parameter<double>("v_resolution_deg", 1.0);
+  range_quant_ = declare_parameter<double>("range_quantization", 0.0);
+  dropout_prob_ = declare_parameter<double>("dropout_prob", 0.0);
+  grid_spacing_ = declare_parameter<double>("grid_spacing", 0.15);
+  grid_lattice_ = declare_parameter<std::string>("grid_lattice", "hex");
+  const double grid_radius_param = declare_parameter<double>("grid_radius", 0.0);
+  grid_spin_ = declare_parameter<std::string>("grid_spin", "golden");
+  grid_jitter_ = declare_parameter<double>("grid_jitter", 0.0);
+
   remove_box_ = declare_parameter<std::string>("remove_box", "");
   disappear_after_ = declare_parameter<int>("disappear_after", -1);
   const auto waypoints =
@@ -74,6 +100,33 @@ PreprocessNode::PreprocessNode()
   }
   if (trigger_radius_ < 0.0) {
     throw std::invalid_argument("trigger_radius must be non-negative");
+  }
+  if (scan_mode_ != "lidar" && scan_mode_ != "grid") {
+    throw std::invalid_argument("scan_mode must be 'lidar' or 'grid'");
+  }
+  if (scan_pattern_ != "zigzag" && scan_pattern_ != "raster") {
+    throw std::invalid_argument("scan_pattern must be 'zigzag' or 'raster'");
+  }
+  if (az_max_deg <= az_min_deg || az_min_deg < -180.0 || az_max_deg > 180.0) {
+    throw std::invalid_argument("azimuth window must satisfy -180 <= az_min < az_max <= 180");
+  }
+  if (grid_spacing_ <= 0.0) {
+    throw std::invalid_argument("grid_spacing must be positive");
+  }
+  if (h_resolution_deg <= 0.0 || v_resolution_deg <= 0.0) {
+    throw std::invalid_argument("h_resolution_deg and v_resolution_deg must be positive");
+  }
+  if (grid_lattice_ != "hex" && grid_lattice_ != "square") {
+    throw std::invalid_argument("grid_lattice must be 'hex' or 'square'");
+  }
+  if (grid_spin_ != "golden" && grid_spin_ != "random" && grid_spin_ != "fixed") {
+    throw std::invalid_argument("grid_spin must be 'golden', 'random', or 'fixed'");
+  }
+  if (range_quant_ < 0.0 || dropout_prob_ < 0.0 || dropout_prob_ > 1.0 ||
+    grid_jitter_ < 0.0)
+  {
+    throw std::invalid_argument(
+      "range_quantization and grid_jitter must be non-negative, dropout_prob in [0, 1]");
   }
   if (waypoints.size() % 2 != 0) {
     throw std::invalid_argument("waypoints must be x,y pairs");
@@ -98,6 +151,15 @@ PreprocessNode::PreprocessNode()
     }
   }
   scan_period_s_ = 1.0 / rate_hz;
+  az_min_rad_ = az_min_deg * M_PI / 180.0;
+  az_max_rad_ = az_max_deg * M_PI / 180.0;
+  h_res_rad_ = h_resolution_deg * M_PI / 180.0;
+  v_res_rad_ = v_resolution_deg * M_PI / 180.0;
+  const double pitch_rad = mount_pitch_deg * M_PI / 180.0;
+  mount_R_ = Eigen::AngleAxisf(
+    static_cast<float>(pitch_rad), Eigen::Vector3f::UnitY()).toRotationMatrix();
+  grid_radius_ = grid_radius_param <= 0.0 ?
+    max_range_ : std::min(grid_radius_param, static_cast<double>(max_range_));
   configurePattern(points_per_second, rate_hz, v_min_deg, v_max_deg);
 
   tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
@@ -175,17 +237,27 @@ void PreprocessNode::loadBoxes(const std::string &path)
 void PreprocessNode::configurePattern(
   double points_per_second, double rate_hz, double v_min_deg, double v_max_deg)
 {
-  points_per_frame_ = std::max<size_t>(
-    1, static_cast<size_t>(std::llround(points_per_second / rate_hz)));
   v_min_rad_ = v_min_deg * M_PI / 180.0;
   v_max_rad_ = v_max_deg * M_PI / 180.0;
 
-  // Equal horizontal/elevation spacing gives this many zigzag traverses per frame.
-  const double vfov_deg = v_max_deg - v_min_deg;
-  const double traverses = std::sqrt(
-    static_cast<double>(points_per_frame_) * 360.0 / vfov_deg);
-  // The irrational fraction shifts the pattern between frames.
-  el_cycles_per_frame_ = std::floor(0.5 * traverses) + (std::sqrt(2.0) - 1.0);
+  if (scan_pattern_ == "raster" && scan_mode_ == "lidar") {
+    raster_n_el_ = static_cast<size_t>(std::floor(
+      (v_max_rad_ - v_min_rad_) / v_res_rad_) + 1.0);
+    raster_n_az_ = static_cast<size_t>(std::llround(
+      (az_max_rad_ - az_min_rad_) / h_res_rad_));
+    raster_n_az_ = std::max<size_t>(1, raster_n_az_);
+    points_per_frame_ = raster_n_az_ * raster_n_el_;
+  } else {
+    points_per_frame_ = std::max<size_t>(
+      1, static_cast<size_t>(std::llround(points_per_second / rate_hz)));
+
+    // Equal horizontal/elevation spacing gives this many zigzag traverses per frame.
+    const double vfov_deg = v_max_deg - v_min_deg;
+    const double traverses = std::sqrt(
+      static_cast<double>(points_per_frame_) * 360.0 / vfov_deg);
+    // The irrational fraction shifts the pattern between frames.
+    el_cycles_per_frame_ = std::floor(0.5 * traverses) + (std::sqrt(2.0) - 1.0);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -449,109 +521,310 @@ void PreprocessNode::processPending()
 }
 
 // ---------------------------------------------------------------------------
-// The virtual lidar: ray-box slab test against every active box, nearest hit wins.
-// Output is already in the map (world) frame. Rays with no hit are simply absent.
+// Virtual lidar and grid sampling.
 // ---------------------------------------------------------------------------
-sensor_msgs::msg::PointCloud2 PreprocessNode::castScan(
-  double stamp, const Eigen::Vector3f & pos, const Eigen::Quaternionf & q)
+std::vector<PreprocessNode::ActiveBox> PreprocessNode::activeBoxes(
+  const Eigen::Vector3f &origin) const
 {
-  const Eigen::Matrix3f R = q.toRotationMatrix();
-  const Eigen::Vector3f origin = pos + q * lidar_offset_;
-
-  struct Active
-  {
-    const Box * b;
-    Eigen::Vector3f o;      // ray origin in the box frame
-  };
-  std::vector<Active> active;
+  std::vector<ActiveBox> active;
   active.reserve(boxes_.size());
-  for (const auto & b : boxes_) {
+  for (const auto &b : boxes_) {
     if (wall_removed_ && !remove_box_.empty() && b.name == remove_box_) {
       continue;
     }
     active.push_back({&b, b.Rt * (origin - b.c)});
   }
+  return active;
+}
+
+bool PreprocessNode::nearestHit(
+  const std::vector<ActiveBox> &active, const Eigen::Vector3f &d,
+  float t_lo, float t_hi, float &t_out) const
+{
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+  float best = t_hi;
+  bool hit = false;
+  for (const auto &a : active) {
+    const Eigen::Vector3f dd = a.b->Rt * d;
+    float tmin = -kInf;
+    float tmax = kInf;
+    bool miss = false;
+    for (int axis = 0; axis < 3; ++axis) {
+      if (std::abs(dd[axis]) < 1e-9f) {
+        if (std::abs(a.o[axis]) > a.b->h[axis]) {
+          miss = true;
+          break;
+        }
+      } else {
+        float t1 = (-a.b->h[axis] - a.o[axis]) / dd[axis];
+        float t2 = (a.b->h[axis] - a.o[axis]) / dd[axis];
+        if (t1 > t2) {
+          std::swap(t1, t2);
+        }
+        tmin = std::max(tmin, t1);
+        tmax = std::min(tmax, t2);
+        if (tmin > tmax) {
+          miss = true;
+          break;
+        }
+      }
+    }
+    if (miss || tmax < t_lo) {
+      continue;
+    }
+    if (tmin >= t_lo && tmin < best) {
+      best = tmin;
+      hit = true;
+    }
+  }
+  t_out = best;
+  return hit;
+}
+
+sensor_msgs::msg::PointCloud2 PreprocessNode::castScan(
+  double stamp, const Eigen::Vector3f &pos, const Eigen::Quaternionf &q)
+{
+  if (scan_mode_ == "grid") {
+    return castGrid(stamp, pos, q);
+  }
+
+  const Eigen::Matrix3f R = q.toRotationMatrix();
+  const Eigen::Vector3f origin = pos + q * lidar_offset_;
+  const std::vector<ActiveBox> active = activeBoxes(origin);
 
   const bool noisy = range_noise_std_ > 0.0;
   std::normal_distribution<float> noise(0.0f, static_cast<float>(range_noise_std_));
-  constexpr float kInf = std::numeric_limits<float>::infinity();
+  std::normal_distribution<float> jitter(0.0f, static_cast<float>(jitter_rad_));
+  const bool jittery = jitter_rad_ > 0.0;
+  std::uniform_real_distribution<double> dropout(0.0, 1.0);
 
   pcl::PointCloud<pcl::PointXYZ> out;
   const double frame_k = stamp / scan_period_s_;
   const double vspan = v_max_rad_ - v_min_rad_;
-  std::normal_distribution<float> jitter(0.0f, static_cast<float>(jitter_rad_));
-  const bool jittery = jitter_rad_ > 0.0;
-
   out.reserve(points_per_frame_);
+
   for (size_t n = 0; n < points_per_frame_; ++n) {
-    const double u =
-      (static_cast<double>(n) + 0.5) / static_cast<double>(points_per_frame_);
-    const double t = frame_k + u;
-    double az = 2.0 * M_PI * (t - std::floor(t));
-    const double c = el_cycles_per_frame_ * t;
-    const double f = c - std::floor(c);
-    const double tri = f < 0.5 ? 4.0 * f - 1.0 : 3.0 - 4.0 * f;
-    double el = v_min_rad_ + vspan * 0.5 * (tri + 1.0);
+    double az;
+    double el;
+    if (scan_pattern_ == "raster") {
+      const size_t ia = n / raster_n_el_;
+      const size_t ie = n % raster_n_el_;
+      const double phase = std::fmod(frame_k * 0.6180339887, 1.0);
+      az = az_min_rad_ + (static_cast<double>(ia) + phase) * h_res_rad_;
+      el = v_min_rad_ + static_cast<double>(ie) * v_res_rad_;
+    } else {
+      const double u =
+        (static_cast<double>(n) + 0.5) / static_cast<double>(points_per_frame_);
+      const double t = frame_k + u;
+      az = 2.0 * M_PI * (t - std::floor(t));
+      const double c = el_cycles_per_frame_ * t;
+      const double f = c - std::floor(c);
+      const double tri = f < 0.5 ? 4.0 * f - 1.0 : 3.0 - 4.0 * f;
+      el = v_min_rad_ + vspan * 0.5 * (tri + 1.0);
+    }
     if (jittery) {
       az += jitter(rng_);
       el += jitter(rng_);
+    }
+    az = std::remainder(az, 2.0 * M_PI);
+    if (az < az_min_rad_ || az > az_max_rad_) {
+      continue;
     }
 
     const Eigen::Vector3f dl(
       static_cast<float>(std::cos(el) * std::cos(az)),
       static_cast<float>(std::cos(el) * std::sin(az)),
       static_cast<float>(std::sin(el)));
-    const Eigen::Vector3f d = R * dl;
+    const Eigen::Vector3f d = R * (mount_R_ * dl);
     float best = max_range_;
-    bool hit = false;
-
-    for (const auto & a : active) {
-      const Eigen::Vector3f dd = a.b->Rt * d;
-      float tmin = -kInf;
-      float tmax = kInf;
-      bool miss = false;
-      for (int axis = 0; axis < 3; ++axis) {
-        if (std::abs(dd[axis]) < 1e-9f) {
-          if (std::abs(a.o[axis]) > a.b->h[axis]) {
-            miss = true;
-            break;
-          }
-        } else {
-          float t1 = (-a.b->h[axis] - a.o[axis]) / dd[axis];
-          float t2 = (a.b->h[axis] - a.o[axis]) / dd[axis];
-          if (t1 > t2) {
-            std::swap(t1, t2);
-          }
-          tmin = std::max(tmin, t1);
-          tmax = std::min(tmax, t2);
-          if (tmin > tmax) {
-            miss = true;
-            break;
-          }
-        }
-      }
-      if (miss || tmax < 0.0f) {
-        continue;
-      }
-      if (tmin >= min_range_ && tmin < best) {    // origin inside a box gives tmin < 0: skipped
-        best = tmin;
-        hit = true;
-      }
+    bool hit = nearestHit(active, d, min_range_, max_range_, best);
+    if (!hit) {
+      continue;
     }
-
-    if (hit) {
-      const float r = noisy ? best + noise(rng_) : best;
-      const Eigen::Vector3f w = origin + d * r;
-      out.emplace_back(w.x(), w.y(), w.z());
+    if (dropout_prob_ > 0.0 && dropout(rng_) < dropout_prob_) {
+      continue;
     }
+    float r = noisy ? best + noise(rng_) : best;
+    if (range_quant_ > 0.0) {
+      r = static_cast<float>(
+        std::round(static_cast<double>(r) / range_quant_) * range_quant_);
+    }
+    const Eigen::Vector3f w = origin + d * r;
+    out.emplace_back(w.x(), w.y(), w.z());
   }
+
   out.width = static_cast<uint32_t>(out.size());
   out.height = 1;
   out.is_dense = true;
+  return toPointCloud(out, stamp);
+}
 
-  sensor_msgs::msg::PointCloud2 result;
-  pcl::toROSMsg(out, result);
-  result.header.frame_id = "map";
-  result.header.stamp = toStamp(stamp);
-  return result;
+sensor_msgs::msg::PointCloud2 PreprocessNode::castGrid(
+  double stamp, const Eigen::Vector3f &pos, const Eigen::Quaternionf &q)
+{
+  const Eigen::Vector3f origin = pos + q * lidar_offset_;
+  const Eigen::Matrix3f Rs = q.toRotationMatrix() * mount_R_;
+  const std::vector<ActiveBox> active = activeBoxes(origin);
+  const double frame_k = stamp / scan_period_s_;
+  const double sym = grid_lattice_ == "hex" ? M_PI / 3.0 : M_PI / 2.0;
+
+  double theta = 0.0;
+  if (grid_spin_ == "golden") {
+    const double frac = frame_k * 0.6180339887 -
+      std::floor(frame_k * 0.6180339887);
+    theta = frac * sym;
+  } else if (grid_spin_ == "random") {
+    std::uniform_real_distribution<double> angle(0.0, sym);
+    theta = angle(rng_);
+  }
+
+  std::uniform_real_distribution<double> offset(0.0, grid_spacing_);
+  const double ou = offset(rng_);
+  const double ov = offset(rng_);
+  std::uniform_real_distribution<double> jitter(
+    -grid_jitter_ * grid_spacing_, grid_jitter_ * grid_spacing_);
+
+  const bool noisy = range_noise_std_ > 0.0;
+  std::normal_distribution<float> noise(0.0f, static_cast<float>(range_noise_std_));
+  std::uniform_real_distribution<double> dropout(0.0, 1.0);
+
+  const float s = static_cast<float>(grid_spacing_);
+  Eigen::Vector2f a, b;
+  if (grid_lattice_ == "hex") {
+    a = Eigen::Vector2f(s, 0.0f);
+    b = Eigen::Vector2f(0.5f * s, 0.5f * s * std::sqrt(3.0f));
+  } else {
+    a = Eigen::Vector2f(s, 0.0f);
+    b = Eigen::Vector2f(0.0f, s);
+  }
+  const float ct = static_cast<float>(std::cos(theta));
+  const float st = static_cast<float>(std::sin(theta));
+  const Eigen::Matrix2f rot((Eigen::Matrix2f() <<
+    ct, -st,
+    st, ct).finished());
+  a = rot * a;
+  b = rot * b;
+  const float det = a.x() * b.y() - a.y() * b.x();
+
+  pcl::PointCloud<pcl::PointXYZ> out;
+  out.reserve(20000);
+  for (const auto &box : boxes_) {
+    if (wall_removed_ && !remove_box_.empty() && box.name == remove_box_) {
+      continue;
+    }
+    const Eigen::Matrix3f R = box.Rt.transpose();
+    for (int axis = 0; axis < 3; ++axis) {
+      const Eigen::Vector3f u = R.col((axis + 1) % 3);
+      const Eigen::Vector3f v = R.col((axis + 2) % 3);
+      const Eigen::Vector3f n = R.col(axis);
+      const float hu = box.h[(axis + 1) % 3];
+      const float hv = box.h[(axis + 2) % 3];
+
+      for (int side = 0; side < 2; ++side) {
+        const float sign = side == 0 ? -1.0f : 1.0f;
+        const Eigen::Vector3f face_n = sign * n;
+        const Eigen::Vector3f fc = box.c + sign * n * box.h[axis];
+        if (face_n.dot(origin - fc) <= 0.0f) {
+          continue;
+        }
+
+        const float plane_dist = std::abs(face_n.dot(origin - fc));
+        if (plane_dist > static_cast<float>(grid_radius_)) {
+          continue;
+        }
+        const float disc_radius = std::sqrt(
+          static_cast<float>(grid_radius_) * static_cast<float>(grid_radius_) -
+          plane_dist * plane_dist);
+        const float bound_u = std::min(hu, disc_radius);
+        const float bound_v = std::min(hv, disc_radius);
+        if (bound_u <= 0.0f || bound_v <= 0.0f) {
+          continue;
+        }
+
+        const Eigen::Vector2f corners[4] = {
+          Eigen::Vector2f(-bound_u, -bound_v),
+          Eigen::Vector2f(bound_u, -bound_v),
+          Eigen::Vector2f(-bound_u, bound_v),
+          Eigen::Vector2f(bound_u, bound_v)};
+        const float margin = grid_jitter_ * s;
+        int i_min = std::numeric_limits<int>::max();
+        int i_max = std::numeric_limits<int>::lowest();
+        int j_min = std::numeric_limits<int>::max();
+        int j_max = std::numeric_limits<int>::lowest();
+        for (const Eigen::Vector2f &corner : corners) {
+          for (float extra_u : {-margin, margin}) {
+            for (float extra_v : {-margin, margin}) {
+              const Eigen::Vector2f p(
+                corner.x() - static_cast<float>(ou) + extra_u,
+                corner.y() - static_cast<float>(ov) + extra_v);
+              const float ia = (p.x() * b.y() - p.y() * b.x()) / det;
+              const float ib = (p.y() * a.x() - p.x() * a.y()) / det;
+              i_min = std::min(i_min, static_cast<int>(std::floor(ia)));
+              i_max = std::max(i_max, static_cast<int>(std::ceil(ia)));
+              j_min = std::min(j_min, static_cast<int>(std::floor(ib)));
+              j_max = std::max(j_max, static_cast<int>(std::ceil(ib)));
+            }
+          }
+        }
+
+        for (int i = i_min; i <= i_max; ++i) {
+          for (int j = j_min; j <= j_max; ++j) {
+            float pu = static_cast<float>(i) * a.x() +
+              static_cast<float>(j) * b.x() + static_cast<float>(ou);
+            float pv = static_cast<float>(i) * a.y() +
+              static_cast<float>(j) * b.y() + static_cast<float>(ov);
+            pu += static_cast<float>(jitter(rng_));
+            pv += static_cast<float>(jitter(rng_));
+
+            if (std::abs(pu) > hu || std::abs(pv) > hv) {
+              continue;
+            }
+            if (pu * pu + pv * pv > disc_radius * disc_radius) {
+              continue;
+            }
+
+            const Eigen::Vector3f P = fc + u * pu + v * pv;
+            Eigen::Vector3f dn = P - origin;
+            const float dist = dn.norm();
+            if (dist < min_range_ || dist > static_cast<float>(grid_radius_)) {
+              continue;
+            }
+            dn /= dist;
+            const Eigen::Vector3f ds = Rs.transpose() * dn;
+            const double az = std::atan2(static_cast<double>(ds.y()),
+              static_cast<double>(ds.x()));
+            const double el = std::asin(std::clamp(
+              static_cast<double>(ds.z()), -1.0, 1.0));
+            if (az < az_min_rad_ || az > az_max_rad_ ||
+              el < v_min_rad_ || el > v_max_rad_)
+            {
+              continue;
+            }
+            float t_hit;
+            if (nearestHit(active, dn, 0.0f, dist - 0.01f, t_hit)) {
+              continue;
+            }
+            if (dropout_prob_ > 0.0 && dropout(rng_) < dropout_prob_) {
+              continue;
+            }
+            float r = dist;
+            if (noisy) {
+              r += noise(rng_);
+            }
+            if (range_quant_ > 0.0) {
+              r = static_cast<float>(
+                std::round(static_cast<double>(r) / range_quant_) * range_quant_);
+            }
+            const Eigen::Vector3f w = origin + dn * r;
+            out.emplace_back(w.x(), w.y(), w.z());
+          }
+        }
+      }
+    }
+  }
+
+  out.width = static_cast<uint32_t>(out.size());
+  out.height = 1;
+  out.is_dense = true;
+  return toPointCloud(out, stamp);
 }

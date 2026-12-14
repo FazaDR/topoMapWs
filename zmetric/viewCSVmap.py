@@ -23,7 +23,7 @@ import open3d as o3d
 from open3d.visualization import rendering
 
 # ----------------------------------------------------------------- defaults
-BOXES_FILE = Path("/home/faza/topoMapWs/src/scenarios/worlds/divider_room.boxes")
+BOXES_FILE = Path("/home/faza/topoMapWs/src/scenarios/groundTruths/divider_room.boxes")
 # DEFAULT_RUN = Path("/home/faza/topoMapWs/zused/one80/wdivider_ideal_atc_free_20261203_062200")
 # DEFAULT_RUN = Path("/home/faza/topoMapWs/zused/one80/wdivider_ideal_atc_nofree_20261203_062348")
 # DEFAULT_RUN = Path("/home/faza/topoMapWs/zused/one80/wdivider_ideal_mlatc_free_20261203_062234")

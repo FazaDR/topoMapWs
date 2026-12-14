@@ -1,0 +1,17 @@
+/**:
+  ros__parameters:
+    scan_mode: "lidar"
+    scan_pattern: "zigzag"
+    scan_rate_hz: 10.0
+    points_per_second: 320000.0
+    az_min_deg: -180.0
+    az_max_deg: 180.0
+    v_min_deg: -45.0
+    v_max_deg: 45.0
+    mount_pitch_deg: 0.0
+    angular_jitter_deg: 0.0
+    range_noise_std: 0.0
+    range_quantization: 0.0
+    dropout_prob: 0.0
+    min_range: 0.3
+    max_range: 20.0

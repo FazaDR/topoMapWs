@@ -1,0 +1,18 @@
+/**:
+  ros__parameters:
+    scan_mode: "lidar"
+    scan_pattern: "rosette"
+    scan_rate_hz: 10.0
+    points_per_second: 240000.0
+    mount_pitch_deg: 90.0
+    rosette_half_angle_deg: 135.0
+    rosette_f1_hz: 120.0
+    rosette_f2_hz: -194.164
+    az_min_deg: -180.0
+    az_max_deg: 180.0
+    v_min_deg: -90.0
+    v_max_deg: 90.0
+    angular_jitter_deg: 0.0
+    range_noise_std: 0.0
+    min_range: 0.3
+    max_range: 20.0

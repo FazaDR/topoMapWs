@@ -10,10 +10,10 @@
     qos_depth: 10
 
     # ---- shared algorithm parameters ----
-    lambda_points: 9999999               # papers use 4000
+    lambda_points: 4000               # papers use 4000
     seed: 42
     deg_max_deg: 30.0
-    theta_thr_deg: 135.0               # 135
+    theta_thr_deg: 270.0               # 135
     pool_mode: "s1"
 
     # ---- ATC only ----

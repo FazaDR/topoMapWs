@@ -117,6 +117,14 @@ private:
   double grid_spacing_{0.15};
   double grid_radius_{20.0};
   double grid_jitter_{0.0};
+  double rosette_f1_hz_{120.0};
+  double rosette_f2_hz_{-194.164};
+  double rosette_half_angle_rad_{135.0 * M_PI / 180.0};
+  bool noise_enabled_{true};
+  int mid360_channels_{4};
+  double mid360_revs_per_frame_{6.0};
+  double mid360_el_cycles_{1.0};
+  double mid360_ring_tilt_rad_{0.0};
   Eigen::Matrix3f mount_R_{Eigen::Matrix3f::Identity()};
   size_t raster_n_az_{0};
   size_t raster_n_el_{0};

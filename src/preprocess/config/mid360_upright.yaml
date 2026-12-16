@@ -1,0 +1,22 @@
+/**:
+  ros__parameters:
+    scan_mode: "lidar"
+    scan_pattern: "mid360"
+    scan_rate_hz: 10.0
+    points_per_second: 200000.0
+    az_min_deg: -180.0
+    az_max_deg: 180.0
+    v_min_deg: -45.0
+    v_max_deg: 52.0
+    mount_pitch_deg: 0.0
+    mid360_channels: 4
+    mid360_revs_per_frame: 6.0
+    mid360_el_cycles: 1.0
+    mid360_ring_tilt_deg: 3.0
+    noise_enabled: true
+    range_noise_std: 0.02
+    angular_jitter_deg: 0.1
+    range_quantization: 0.0
+    dropout_prob: 0.0
+    min_range: 0.1
+    max_range: 20.0

@@ -71,11 +71,9 @@ def generate_launch_description():
     controller_params = LaunchConfiguration('controller_params')
     mission_arg = LaunchConfiguration('mission_file')
     lidar_config_name = LaunchConfiguration('lidar_config')
+    lidar_noise = LaunchConfiguration('lidar_noise')
     lidar_config = PythonExpression([
-        "'", PREPROCESS_CONFIG_DIR, "' + "
-        "('mid360_front.yaml' if '", lidar_config_name, "' == 'mid360_front' else "
-        "'grid.yaml' if '", lidar_config_name, "' == 'grid' else "
-        "'ideal_360.yaml')"
+        "'", PREPROCESS_CONFIG_DIR, "' + '", lidar_config_name, "' + '.yaml'"
     ])
     with (Path(PREPROCESS_CONFIG_DIR) / 'grid.yaml').open() as config_file:
         grid_params = yaml.safe_load(config_file)['/**']['ros__parameters']
@@ -202,6 +200,7 @@ def generate_launch_description():
                     PythonExpression([
                         "'true' if '", robot_model, "' == 'idealized_lidar' else 'false'"]),
                     value_type=bool),
+                'noise_enabled': ParameterValue(lidar_noise, value_type=bool),
             },
         ],
         output='screen',
@@ -290,9 +289,15 @@ def generate_launch_description():
             choices=[
                 'ideal_360',
                 'mid360_front',
+                'mid360_upright',
                 'grid',
+                'rosette_360',
             ],
-            description='Preprocess preset: ideal_360, mid360_front, or grid'),
+            description=(
+                'Preprocess preset: ideal_360, mid360_front, mid360_upright, grid, or rosette_360')),
+        DeclareLaunchArgument(
+            'lidar_noise', default_value='true', choices=['true', 'false'],
+            description='Enable range noise, angular jitter, dropout, quantization'),
         DeclareLaunchArgument(
             'record_bag', default_value='false',
             description='Whether to record the lidar point cloud and related topics to rosbag2'),

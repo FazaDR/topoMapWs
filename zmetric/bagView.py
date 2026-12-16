@@ -17,12 +17,12 @@ from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 
 # ============================ SETTINGS (edit here) ============================
-BAG_DIR      = "/home/faza/topoMapWs/recordBag/long_room_grid_s0p8_idealized_lidar_20261214_155230_863495"
+BAG_DIR      = "/home/faza/topoMapWs/recordBag/win_nonrepeat_uniform"
 STORAGE_ID   = "sqlite3"
 TOPIC        = "/mapping/processed_scan"
 TF_TOPIC     = "/tf"
 TF_CHILD     = "base_link"
-GT_PATH      = "/home/faza/topoMapWs/src/scenarios/groundTruths/gt_long.npz"   # None = no ground truth
+GT_PATH      = "/home/faza/topoMapWs/src/scenarios/groundTruths/gt_winding.npz"   # None = no ground truth
 GT_MODULE    = "ground_truth"
 
 BG_STRIDE    = 12          # keep every Nth point of every scan in the accumulated cloud

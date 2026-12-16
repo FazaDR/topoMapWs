@@ -84,6 +84,10 @@ PreprocessNode::PreprocessNode()
   const double grid_radius_param = declare_parameter<double>("grid_radius", 0.0);
   grid_spin_ = declare_parameter<std::string>("grid_spin", "golden");
   grid_jitter_ = declare_parameter<double>("grid_jitter", 0.0);
+  rosette_f1_hz_ = declare_parameter<double>("rosette_f1_hz", 120.0);
+  rosette_f2_hz_ = declare_parameter<double>("rosette_f2_hz", -194.164);
+  const double rosette_half_angle_deg =
+    declare_parameter<double>("rosette_half_angle_deg", 135.0);
 
   remove_box_ = declare_parameter<std::string>("remove_box", "");
   disappear_after_ = declare_parameter<int>("disappear_after", -1);
@@ -91,6 +95,19 @@ PreprocessNode::PreprocessNode()
     declare_parameter<std::vector<double>>("waypoints", std::vector<double>{});
   trigger_radius_ = declare_parameter<double>("trigger_radius", 0.3);
   rng_.seed(static_cast<uint32_t>(declare_parameter<int>("seed", 1)));
+  noise_enabled_ = declare_parameter<bool>("noise_enabled", true);
+  mid360_channels_ = declare_parameter<int>("mid360_channels", 4);
+  mid360_revs_per_frame_ = declare_parameter<double>("mid360_revs_per_frame", 6.0);
+  mid360_el_cycles_ = declare_parameter<double>("mid360_el_cycles", 1.0);
+  mid360_ring_tilt_rad_ =
+    declare_parameter<double>("mid360_ring_tilt_deg", 3.0) * M_PI / 180.0;
+  if (!noise_enabled_) {
+    range_noise_std_ = 0.0;
+    jitter_rad_ = 0.0;
+    range_quant_ = 0.0;
+    dropout_prob_ = 0.0;
+    grid_jitter_ = 0.0;
+  }
 
   if (rate_hz <= 0.0 || points_per_second <= 0.0 || v_max_deg <= v_min_deg ||
     jitter_deg < 0.0)
@@ -104,8 +121,21 @@ PreprocessNode::PreprocessNode()
   if (scan_mode_ != "lidar" && scan_mode_ != "grid") {
     throw std::invalid_argument("scan_mode must be 'lidar' or 'grid'");
   }
-  if (scan_pattern_ != "zigzag" && scan_pattern_ != "raster") {
-    throw std::invalid_argument("scan_pattern must be 'zigzag' or 'raster'");
+  if (scan_pattern_ != "zigzag" && scan_pattern_ != "raster" &&
+    scan_pattern_ != "rosette" && scan_pattern_ != "mid360")
+  {
+    throw std::invalid_argument(
+      "scan_pattern must be 'zigzag', 'raster', 'rosette' or 'mid360'");
+  }
+  if (mid360_channels_ < 1 || mid360_revs_per_frame_ <= 0.0 || mid360_el_cycles_ <= 0.0) {
+    throw std::invalid_argument(
+      "mid360_channels >= 1, mid360_revs_per_frame > 0, mid360_el_cycles > 0");
+  }
+  if (rosette_f1_hz_ == 0.0 || rosette_f2_hz_ == 0.0 ||
+    rosette_half_angle_deg <= 0.0 || rosette_half_angle_deg > 180.0)
+  {
+    throw std::invalid_argument(
+      "rosette_f1_hz/f2_hz must be non-zero, rosette_half_angle_deg in (0, 180]");
   }
   if (az_max_deg <= az_min_deg || az_min_deg < -180.0 || az_max_deg > 180.0) {
     throw std::invalid_argument("azimuth window must satisfy -180 <= az_min < az_max <= 180");
@@ -155,6 +185,7 @@ PreprocessNode::PreprocessNode()
   az_max_rad_ = az_max_deg * M_PI / 180.0;
   h_res_rad_ = h_resolution_deg * M_PI / 180.0;
   v_res_rad_ = v_resolution_deg * M_PI / 180.0;
+  rosette_half_angle_rad_ = rosette_half_angle_deg * M_PI / 180.0;
   const double pitch_rad = mount_pitch_deg * M_PI / 180.0;
   mount_R_ = Eigen::AngleAxisf(
     static_cast<float>(pitch_rad), Eigen::Vector3f::UnitY()).toRotationMatrix();
@@ -184,10 +215,20 @@ PreprocessNode::PreprocessNode()
     get_logger(),
     "Virtual lidar for '%s': %zu boxes, %.1f Hz, range [%.2f, %.1f] m, noise %.3f m.",
     robot_name_.c_str(), boxes_.size(), rate_hz, min_range_, max_range_, range_noise_std_);
-  RCLCPP_INFO(
-    get_logger(),
-    "Scan: %zu rays/frame, vertical [%.1f, %.1f] deg, %.3f elevation cycles/frame",
-    points_per_frame_, v_min_deg, v_max_deg, el_cycles_per_frame_);
+  if (scan_pattern_ == "rosette") {
+    RCLCPP_INFO(
+      get_logger(), "Scan: %zu rays/frame, pattern=rosette, half-angle %.1f deg",
+      points_per_frame_, rosette_half_angle_rad_ * 180.0 / M_PI);
+  } else if (scan_pattern_ == "mid360") {
+    RCLCPP_INFO(
+      get_logger(), "Scan: %zu rays/frame, pattern=mid360, %d channels, %.1f revs/frame",
+      points_per_frame_, mid360_channels_, mid360_revs_per_frame_);
+  } else {
+    RCLCPP_INFO(
+      get_logger(),
+      "Scan: %zu rays/frame, vertical [%.1f, %.1f] deg, %.3f elevation cycles/frame",
+      points_per_frame_, v_min_deg, v_max_deg, el_cycles_per_frame_);
+  }
   RCLCPP_INFO(
     get_logger(), "Separate global cloud/pose topics: %s",
     publish_separate_outputs_ ? "enabled" : "disabled");
@@ -604,37 +645,73 @@ sensor_msgs::msg::PointCloud2 PreprocessNode::castScan(
   out.reserve(points_per_frame_);
 
   for (size_t n = 0; n < points_per_frame_; ++n) {
-    double az;
-    double el;
-    if (scan_pattern_ == "raster") {
-      const size_t ia = n / raster_n_el_;
-      const size_t ie = n % raster_n_el_;
-      const double phase = std::fmod(frame_k * 0.6180339887, 1.0);
-      az = az_min_rad_ + (static_cast<double>(ia) + phase) * h_res_rad_;
-      el = v_min_rad_ + static_cast<double>(ie) * v_res_rad_;
-    } else {
+    Eigen::Vector3f dl;
+    if (scan_pattern_ == "rosette") {
       const double u =
         (static_cast<double>(n) + 0.5) / static_cast<double>(points_per_frame_);
-      const double t = frame_k + u;
-      az = 2.0 * M_PI * (t - std::floor(t));
-      const double c = el_cycles_per_frame_ * t;
-      const double f = c - std::floor(c);
-      const double tri = f < 0.5 ? 4.0 * f - 1.0 : 3.0 - 4.0 * f;
-      el = v_min_rad_ + vspan * 0.5 * (tri + 1.0);
-    }
-    if (jittery) {
-      az += jitter(rng_);
-      el += jitter(rng_);
-    }
-    az = std::remainder(az, 2.0 * M_PI);
-    if (az < az_min_rad_ || az > az_max_rad_) {
-      continue;
-    }
+      const double ts = stamp + u * scan_period_s_;
+      const double p1 = 2.0 * M_PI * std::fmod(rosette_f1_hz_ * ts, 1.0);
+      const double p2 = 2.0 * M_PI * std::fmod(rosette_f2_hz_ * ts, 1.0);
+      const double x = 0.5 * (std::cos(p1) + std::cos(p2));
+      const double y = 0.5 * (std::sin(p1) + std::sin(p2));
+      double theta = rosette_half_angle_rad_ * std::hypot(x, y);
+      double psi = std::atan2(y, x);
+      if (jittery) {
+        theta += jitter(rng_);
+        psi += jitter(rng_);
+      }
+      theta = std::clamp(theta, 0.0, M_PI);
+      dl = Eigen::Vector3f(
+        static_cast<float>(std::cos(theta)),
+        static_cast<float>(std::sin(theta) * std::cos(psi)),
+        static_cast<float>(std::sin(theta) * std::sin(psi)));
+    } else {
+      double az;
+      double el;
+      if (scan_pattern_ == "raster") {
+        const size_t ia = n / raster_n_el_;
+        const size_t ie = n % raster_n_el_;
+        const double phase = std::fmod(frame_k * 0.6180339887, 1.0);
+        az = az_min_rad_ + (static_cast<double>(ia) + phase) * h_res_rad_;
+        el = v_min_rad_ + static_cast<double>(ie) * v_res_rad_;
+      } else if (scan_pattern_ == "mid360") {
+        const size_t nch = static_cast<size_t>(mid360_channels_);
+        const size_t ch = n % nch;
+        const double per_ch = std::max(1.0, static_cast<double>(points_per_frame_ / nch));
+        const double u = (static_cast<double>(n / nch) + 0.5) / per_ch;
+        const double band = vspan / static_cast<double>(nch);
+        az = 2.0 * M_PI *
+          (mid360_revs_per_frame_ * u + std::fmod(frame_k * 0.3819660113, 1.0));
+        const double ph = mid360_el_cycles_ * u + frame_k * 0.6180339887;
+        const double f = ph - std::floor(ph);
+        const double tri = f < 0.5 ? 2.0 * f : 2.0 - 2.0 * f;
+        el = v_min_rad_ + band * (static_cast<double>(ch) + tri) +
+          mid360_ring_tilt_rad_ * std::sin(az);
+        el = std::clamp(el, v_min_rad_, v_max_rad_);
+      } else {
+        const double u =
+          (static_cast<double>(n) + 0.5) / static_cast<double>(points_per_frame_);
+        const double t = frame_k + u;
+        az = 2.0 * M_PI * (t - std::floor(t));
+        const double c = el_cycles_per_frame_ * t;
+        const double f = c - std::floor(c);
+        const double tri = f < 0.5 ? 4.0 * f - 1.0 : 3.0 - 4.0 * f;
+        el = v_min_rad_ + vspan * 0.5 * (tri + 1.0);
+      }
+      if (jittery) {
+        az += jitter(rng_);
+        el += jitter(rng_);
+      }
+      az = std::remainder(az, 2.0 * M_PI);
+      if (az < az_min_rad_ || az > az_max_rad_) {
+        continue;
+      }
 
-    const Eigen::Vector3f dl(
-      static_cast<float>(std::cos(el) * std::cos(az)),
-      static_cast<float>(std::cos(el) * std::sin(az)),
-      static_cast<float>(std::sin(el)));
+      dl = Eigen::Vector3f(
+        static_cast<float>(std::cos(el) * std::cos(az)),
+        static_cast<float>(std::cos(el) * std::sin(az)),
+        static_cast<float>(std::sin(el)));
+    }
     const Eigen::Vector3f d = R * (mount_R_ * dl);
     float best = max_range_;
     bool hit = nearestHit(active, d, min_range_, max_range_, best);

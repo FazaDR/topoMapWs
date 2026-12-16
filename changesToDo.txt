@@ -1,0 +1,142 @@
+The new pattern
+
+The pattern is a simplified version of what the paper shows: a few laser channels, each spinning fast in azimuth while its elevation drifts slowly up and down within its own band. That produces stacked, slightly tilted rings. Each frame shifts by an irrational phase, so the gaps fill in over time. Presets set the mounting, and one switch turns all noise on or off.
+
+1. preprocess_node.hpp: add
+
+Put these next to the other pattern members (e.g. after rosette_half_angle_rad_):
+
+cpp
+  bool noise_enabled_{true};
+  int mid360_channels_{4};
+  double mid360_revs_per_frame_{6.0};
+  double mid360_el_cycles_{1.0};
+  double mid360_ring_tilt_rad_{0.0};
+2. preprocess_node.cpp: four edits
+
+a) Add after rng_.seed(...) (line ~97). It declares the new parameters, and noise_enabled=false zeroes every imperfection, including for grid mode, since all the noise members are already set above this point:
+
+cpp
+  noise_enabled_ = declare_parameter<bool>("noise_enabled", true);
+  mid360_channels_ = declare_parameter<int>("mid360_channels", 4);
+  mid360_revs_per_frame_ = declare_parameter<double>("mid360_revs_per_frame", 6.0);
+  mid360_el_cycles_ = declare_parameter<double>("mid360_el_cycles", 1.0);
+  mid360_ring_tilt_rad_ =
+    declare_parameter<double>("mid360_ring_tilt_deg", 3.0) * M_PI / 180.0;
+  if (!noise_enabled_) {
+    range_noise_std_ = 0.0;
+    jitter_rad_ = 0.0;
+    range_quant_ = 0.0;
+    dropout_prob_ = 0.0;
+  }
+
+b) Replace the scan_pattern_ validation (line ~111) with:
+
+cpp
+  if (scan_pattern_ != "zigzag" && scan_pattern_ != "raster" &&
+    scan_pattern_ != "rosette" && scan_pattern_ != "mid360")
+  {
+    throw std::invalid_argument(
+      "scan_pattern must be 'zigzag', 'raster', 'rosette' or 'mid360'");
+  }
+  if (mid360_channels_ < 1 || mid360_revs_per_frame_ <= 0.0 || mid360_el_cycles_ <= 0.0) {
+    throw std::invalid_argument(
+      "mid360_channels >= 1, mid360_revs_per_frame > 0, mid360_el_cycles > 0");
+  }
+
+c) In castScan, add a branch between the raster block and the zigzag else. The structure becomes if (raster) {...} else if (mid360) {...} else { zigzag }:
+
+cpp
+      } else if (scan_pattern_ == "mid360") {
+        const size_t nch = static_cast<size_t>(mid360_channels_);
+        const size_t ch = n % nch;
+        const double per_ch = std::max(1.0, static_cast<double>(points_per_frame_ / nch));
+        const double u = (static_cast<double>(n / nch) + 0.5) / per_ch;   // 0..1 in frame
+        const double band = vspan / static_cast<double>(nch);
+        az = 2.0 * M_PI *
+          (mid360_revs_per_frame_ * u + std::fmod(frame_k * 0.3819660113, 1.0));
+        const double ph = mid360_el_cycles_ * u + frame_k * 0.6180339887;  // drift per frame
+        const double f = ph - std::floor(ph);
+        const double tri = f < 0.5 ? 2.0 * f : 2.0 - 2.0 * f;              // 0..1
+        el = v_min_rad_ + band * (static_cast<double>(ch) + tri) +
+          mid360_ring_tilt_rad_ * std::sin(az);
+        el = std::clamp(el, v_min_rad_, v_max_rad_);
+      } else {
+        // existing zigzag code unchanged
+
+d) Log line (optional). In the constructor's if (scan_pattern_ == "rosette") ... else log block, add an else if (scan_pattern_ == "mid360") branch printing points_per_frame_, mid360_channels_ and mid360_revs_per_frame_.
+
+Nothing needs to be deleted. Range stays customizable through the existing min_range and max_range, and the noise level through range_noise_std and angular_jitter_deg.
+
+3. YAML presets
+
+Replace mid360_front.yaml (tilted, floor in front):
+
+yaml
+/**:
+  ros__parameters:
+    scan_mode: "lidar"
+    scan_pattern: "mid360"
+    scan_rate_hz: 10.0
+    points_per_second: 200000.0
+    az_min_deg: -90.0
+    az_max_deg: 90.0
+    v_min_deg: -7.0
+    v_max_deg: 52.0
+    mount_pitch_deg: 30.0       # increase for more floor
+    mid360_channels: 4
+    mid360_revs_per_frame: 6.0
+    mid360_el_cycles: 1.0
+    mid360_ring_tilt_deg: 3.0
+    noise_enabled: true
+    range_noise_std: 0.02       # spec: <=2 cm @ 10 m
+    angular_jitter_deg: 0.1     # spec: <=0.15 deg
+    range_quantization: 0.0
+    dropout_prob: 0.0
+    min_range: 0.1
+    max_range: 20.0
+
+Add mid360_upright.yaml. It is identical except for these lines:
+
+yaml
+    az_min_deg: -180.0
+    az_max_deg: 180.0
+    mount_pitch_deg: 0.0        # upright; the -7 deg ray still hits the floor
+
+The sensor emits the full 360° either way, so the front preset discards the rear half, as your current preset does. If you want the same density in 180° as in 360°, halve points_per_second.
+
+4. simulation.launch.py
+
+a) Replace the whole lidar_config = PythonExpression([...]) block. All four YAML names already match the choices, so a generic mapping works and new presets need no further launch edits:
+
+python
+    lidar_config = PythonExpression([
+        "'", PREPROCESS_CONFIG_DIR, "' + '", lidar_config_name, "' + '.yaml'"
+    ])
+
+b) Add 'mid360_upright' to the lidar_config choices (and update its description string).
+
+c) Add a noise toggle. Declare the argument in generate_launch_description():
+
+python
+    lidar_noise = LaunchConfiguration('lidar_noise')
+
+Add this to the preprocess node's parameter dict, last, so it overrides the YAML:
+
+python
+                'noise_enabled': ParameterValue(lidar_noise, value_type=bool),
+
+Add this to the LaunchDescription list:
+
+python
+        DeclareLaunchArgument(
+            'lidar_noise', default_value='true', choices=['true', 'false'],
+            description='Enable range noise, angular jitter, dropout, quantization'),
+Usage
+bash
+ros2 launch preprocess simulation.launch.py lidar_config:=mid360_upright
+ros2 launch preprocess simulation.launch.py lidar_config:=mid360_front lidar_noise:=false
+Tuning
+mid360_revs_per_frame: more means more rings per frame, so each frame is denser and more uniform. The default of 6 with 4 channels gives about 24 rings at 0.1 s, similar to Figure 3c.
+mid360_el_cycles: how many up/down elevation sweeps happen per frame.
+mid360_ring_tilt_deg: the ring wobble. Set it to 0 for flat rings.

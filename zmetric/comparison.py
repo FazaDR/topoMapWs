@@ -149,6 +149,84 @@ def fit_curve(n, t, kind):
     return (lambda x: a * x + b), f"time = {a:.3e} * nodes + {b:.4f}"
 
 
+def plot_fit_comparison(plt, runs, labels, nodes_col, output):
+    fit_colors = {
+        "linear": "tab:orange",
+        "logarithmic": "tab:green",
+        "quadratic": "tab:red",
+        "cubic": "tab:purple",
+        "exponential": "tab:brown",
+        "power law": "tab:pink",
+    }
+    if len(runs) > 4:
+        raise ValueError("The 2x2 fit comparison supports at most four runs")
+
+    fig, axes = plt.subplots(2, 2, figsize=(13, 9), squeeze=False)
+    axes = axes.ravel()
+    for ax, run, label in zip(axes, runs, labels):
+        n, t = load_metrics(run, nodes_col)
+        valid = np.isfinite(n) & np.isfinite(t) & (n > 0)
+        n, t = n[valid], t[valid]
+        if len(n) < 2:
+            ax.set_title(f"{label}: insufficient data")
+            ax.set_axis_off()
+            continue
+
+        ax.scatter(n, t * 1000, s=14, color="tab:blue", alpha=0.7, label="observed")
+        xs = np.linspace(n.min(), n.max(), 200)
+        fits = []
+        for degree, name in ((1, "linear"), (2, "quadratic"), (3, "cubic")):
+            if len(np.unique(n)) >= degree + 1:
+                polynomial = np.polynomial.Polynomial.fit(n, t, degree)
+                fits.append((name, polynomial, fit_colors[name]))
+
+        log_n = np.log(n)
+        log_a, log_b = np.polyfit(log_n, t, 1)
+        fits.append(("logarithmic", lambda x, a=log_a, b=log_b: a * np.log(x) + b,
+                     fit_colors["logarithmic"]))
+
+        positive_time = t > 0
+        if positive_time.sum() >= 2:
+            exp_slope, exp_intercept = np.polyfit(n[positive_time], np.log(t[positive_time]), 1)
+            fits.append(("exponential",
+                         lambda x, a=exp_intercept, b=exp_slope: np.exp(np.clip(a + b * x, -700, 700)),
+                         fit_colors["exponential"]))
+
+            power_slope, power_intercept = np.polyfit(
+                np.log(n[positive_time]), np.log(t[positive_time]), 1
+            )
+            fits.append(("power law",
+                         lambda x, a=power_intercept, b=power_slope: np.exp(
+                             np.clip(a + b * np.log(x), -700, 700)
+                         ), fit_colors["power law"]))
+
+        scores = []
+        for name, fit, color in fits:
+            predicted = fit(n)
+            residual_ms = (predicted - t) * 1000
+            rmse_ms = float(np.sqrt(np.mean(residual_ms ** 2)))
+            mae_ms = float(np.mean(np.abs(residual_ms)))
+            scores.append((rmse_ms, mae_ms, name))
+            ax.plot(xs, fit(xs) * 1000, linewidth=1.8, color=color,
+                    label=f"{name}: RMSE {rmse_ms:.2f}, MAE {mae_ms:.2f} ms")
+
+        best_rmse, best_mae, best_name = min(scores)
+        ax.set_title(f"{label} | best: {best_name} (RMSE {best_rmse:.2f} ms)")
+        print(f"  {label}: best fit={best_name}, RMSE={best_rmse:.3f} ms, "
+              f"MAE={best_mae:.3f} ms")
+        ax.set_xlabel("Node Count")
+        ax.set_ylabel("Process Time (ms)")
+        ax.grid(True, alpha=0.3)
+        ax.legend(fontsize=7, loc="best")
+
+    for ax in axes[len(runs):]:
+        ax.set_axis_off()
+    fig.suptitle("Standard Runtime-Growth Fit Comparison", fontsize=14)
+    fig.tight_layout()
+    fig.savefig(output, dpi=150)
+    print(f"  fit comparison saved: {output}")
+
+
 # ----------------------------------------------------------------------------
 # Quality summary
 # ----------------------------------------------------------------------------
@@ -181,12 +259,13 @@ def evaluate(name, S, nodes, gt, thresholds, node_tol):
 # ----------------------------------------------------------------------------
 # SETTINGS (edit here)
 # ----------------------------------------------------------------------------
-GT_PATH = "/home/faza/topoMapWs/src/scenarios/groundTruths/gt_winding.npz"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+GT_PATH = REPO_ROOT / "src" / "scenarios" / "groundTruths" / "gt_winding.npz"
 RUNS = [
-    "/home/faza/topoMapWs/zused/win_ideal_atc_free_20261202_225209",
-    "/home/faza/topoMapWs/zused/win_ideal_atc_nofree_20261202_224836",
-    "/home/faza/topoMapWs/zused/win_ideal_mlatc_free_20261202_225430",
-    "/home/faza/topoMapWs/zused/win_ideal_mlatc_nofree_20261202_225052",
+    REPO_ROOT / "zused" / "new" / "win_nonrepeat_uniform_atc_free_20261216_113306",
+    REPO_ROOT / "zused" / "new" / "win_nonrepeat_uniform_atc_nofree_20261216_113457",
+    REPO_ROOT / "zused" / "new" / "win_nonrepeat_uniform_mlatc_free_20261216_113644",
+    REPO_ROOT / "zused" / "new" / "win_nonrepeat_uniform_mlatc_nofree_20261216_113740",
 ]
 LAYER = 0                       # map_layer0_*.csv = leaf layer ("layer 1" = metrics column layer1_nodes)
 NODES_COL = "layer1_nodes"      # x axis of the time plot
@@ -196,6 +275,7 @@ STEP = 0.1                      # reference surface spacing [m]
 START = None                    # (x, y) in robot free space, or None = largest free region
 Z_MAX = None
 OUT = "time_vs_nodes.png"
+FIT_COMPARISON_OUT = "time_fit_comparison_2x2.png"
 
 
 def main():
@@ -237,6 +317,8 @@ def main():
     plt.tight_layout()
     plt.savefig(a.out, dpi=150)
     print(f"  plot saved: {a.out}")
+    fit_comparison_out = Path(a.out).with_name(FIT_COMPARISON_OUT)
+    plot_fit_comparison(plt, runs, labels, a.nodes_col, fit_comparison_out)
 
     # ---------------- map quality ----------------
     gt = GroundTruth.load(a.gt)

@@ -14,13 +14,9 @@ from scipy.sparse.csgraph import connected_components
 # CONFIGURATION
 # ============================================================
 
-MAP_DIR = Path(
-    "/home/faza/topoMapWs/zmapping_out/mlatc_20261119_041424"
-)
-
-GT_PATH = Path(
-    "/home/faza/topoMapWs/src/scenarios/groundTruths/gt_winding.npz"
-)
+REPO_ROOT = Path(__file__).resolve().parents[1]
+MAP_DIR = REPO_ROOT / "zmapping_out" / "win_nonrepeat_uniform_mlatc_free_20261216_122812"
+GT_PATH = REPO_ROOT / "src" / "scenarios" / "groundTruths" / "gt_winding.npz"
 
 NODE_THRESHOLD = 0.25       # Maximum node-to-surface distance (m)
 NEIGHBOR_COUNT = 4          # KNN candidate connections
@@ -543,13 +539,6 @@ def evaluate_layer(gt, node_file, edge_file):
 # ============================================================
 
 def main():
-
-    import sys
-
-    sys.path.insert(
-        0,
-        "/home/faza/topoMapWs/zmetric",
-    )
 
     import ground_truth
 

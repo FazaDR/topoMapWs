@@ -32,12 +32,13 @@ from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
  
 # ============================ CONFIG (edit here) ============================
-RUN_ROOT = Path("/home/faza/topoMapWs/zused")
+REPO_ROOT = Path(__file__).resolve().parents[1]
+RUN_ROOT = REPO_ROOT / "zused" / "new"
 RUN_GLOB = "*divider*"
 RUN_NAME = None                # exact folder name to evaluate; None -> all matching runs
 OPEN3D = True                  # show an Open3D window for each selected run
-GT_PATH = Path("/home/faza/topoMapWs/src/scenarios/groundTruths/gt_divider.npz")
-MISSION_FILE = Path("/home/faza/topoMapWs/src/scenarios/worlds/divider_room.mission.yaml")
+GT_PATH = REPO_ROOT / "src" / "scenarios" / "groundTruths" / "gt_divider.npz"
+MISSION_FILE = REPO_ROOT / "src" / "scenarios" / "worlds" / "divider_room.mission.yaml"
 OUT_DIR = None                  # None -> RUN_ROOT / "eval_path"
  
 SPAWN_XY = (-3.10, -4.0)        # divider_room spawn (simulation.launch.py); mission waypoints are relative to it
@@ -46,11 +47,11 @@ START = None                    # (x, y) world override; None -> spawn
 END = None                      # (x, y) world override; None -> waypoint just before the route reverses
 END_INDEX = None                # waypoint index override (0-based, in the mission list)
  
-ROBOT_RADIUS = 0.2              # [m] circumscribed radius of the carrier (box 0.30 x 0.20 -> ~0.2)
+ROBOT_RADIUS = 0.4              # [m] circumscribed radius of the carrier (box 0.30 x 0.20 -> ~0.2)
 ROBOT_SIZE = None                # optional footprint (length, width); overrides ROBOT_RADIUS
 CLEARANCES = [0.0]              # [m] extra margin(s); r_infl = radius + clearance
-MODE = "both"                   # gt | map | both
-MAP_NODE_CLEARANCE = 0.10       # [m] clearance from untraversable map nodes; GT keeps full robot radius
+MODE = "map"                   # gt | map | both
+MAP_NODE_CLEARANCE = 0.40       # [m] clearance from untraversable map nodes; GT keeps full robot radius
 IGNORE_TRAVERSABLE = False      # True: use every floor node regardless of the traversable flag
 START_SNAP_RADIUS = 1.5         # [m] search radius for a connected start node
 START_SEARCH_OFFSET = (0.0, 0.0)  # XY offset for node search; distance is still measured from START
@@ -487,7 +488,7 @@ def visualize_open3d(xyz, node_colors, edges, path_xyz, start, end,
         path.lines = o3d.utility.Vector2iVector(
             np.column_stack((np.arange(len(path_xyz) - 1), np.arange(1, len(path_xyz))))
         )
-        path.paint_uniform_color((1.0, 1.0, 1.0))
+        path.paint_uniform_color((1.0, 0.25, 0.0))
         path_material = rendering.MaterialRecord()
         path_material.shader = "unlitLine"
         path_material.line_width = 5.0
@@ -500,7 +501,7 @@ def visualize_open3d(xyz, node_colors, edges, path_xyz, start, end,
         reference.lines = o3d.utility.Vector2iVector(
             np.column_stack((np.arange(len(ref_xyz) - 1), np.arange(1, len(ref_xyz))))
         )
-        reference.paint_uniform_color((0.8, 0.8, 0.8))
+        reference.paint_uniform_color((0.0, 0.8, 1.0))
         reference_material = rendering.MaterialRecord()
         reference_material.shader = "unlitLine"
         reference_material.line_width = 2.0
@@ -510,11 +511,15 @@ def visualize_open3d(xyz, node_colors, edges, path_xyz, start, end,
     marker_radius = max(float(np.ptp(xyz, axis=0).max()) * 0.008, 0.03)
     marker_material = rendering.MaterialRecord()
     marker_material.shader = "defaultLit"
-    for point, color in ((start, (1.0, 1.0, 0.0)), (end, (0.0, 1.0, 1.0))):
+    for name, point, color in (
+        ("start_marker", start, (1.0, 1.0, 0.0)),
+        ("end_marker", end, (0.0, 1.0, 1.0)),
+    ):
         marker = o3d.geometry.TriangleMesh.create_sphere(radius=marker_radius)
+        marker.compute_vertex_normals()
         marker.translate((point[0], point[1], path_z))
         marker.paint_uniform_color(color)
-        geoms.append({"name": "endpoint", "geometry": marker, "material": marker_material})
+        geoms.append({"name": name, "geometry": marker, "material": marker_material})
 
     centre = (xyz.min(axis=0) + xyz.max(axis=0)) / 2.0
     span = max(float(np.ptp(xyz, axis=0).max()), marker_radius * 10)
